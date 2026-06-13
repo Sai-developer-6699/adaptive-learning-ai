@@ -52,6 +52,9 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'corsheaders',  # Add this for React
     
+    # Django Postgres integration
+    'django.contrib.postgres',
+    
     # Your apps
     'tutor',
     'rest_framework_simplejwt.token_blacklist',  # For logout functionality
@@ -210,6 +213,10 @@ USE_TZ = True
 # Static files
 STATIC_URL = 'static/'
 
+# Media files
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -259,3 +266,27 @@ else:
     CACHES = {
         'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}
     }
+
+# Celery Configurations
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', _redis_url or 'redis://localhost:6379/0')
+CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', _redis_url or 'redis://localhost:6379/0')
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'Asia/Kolkata'
+
+# Queue Routing
+CELERY_TASK_ROUTES = {
+    'tutor.tasks.process_evaluation_task': {'queue': 'evaluation_queue'},
+    'tutor.tasks.process_next_question_task': {'queue': 'tts_queue'},
+}
+
+# Long-term memory settings
+MEMORY_SUMMARY_ENABLED = True
+MEMORY_SUMMARY_MODEL = 'llama-3.3-70b-versatile'
+
+# Recommendation Engine thresholds
+RECOMMENDATION_P1_THRESHOLD = 5.0
+RECOMMENDATION_P2_THRESHOLD = 2.0
+
+

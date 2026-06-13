@@ -2,6 +2,7 @@
 from django.db import models
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.utils import timezone
+from django.contrib.postgres.fields import ArrayField
 
 
 class UserManager(BaseUserManager):
@@ -365,3 +366,374 @@ class InterviewSession(models.Model):
 
     def __str__(self):
         return f"Session {self.id} - {self.user.email}"
+
+
+# ── New Models for Mock Interview & Placement Cell ───────────────────────────────────
+
+class PlacementCell(models.Model):
+    name = models.CharField(max_length=255)
+    domain = models.CharField(max_length=100, unique=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'tutor_placementcell'
+        verbose_name = 'Placement Cell'
+        verbose_name_plural = 'Placement Cells'
+
+    def __str__(self):
+        return self.name
+
+
+class Student(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='student')
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='students')
+    roll_number = models.CharField(max_length=50)
+    cohort_year = models.IntegerField()
+    branch = models.CharField(max_length=100)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_student'
+        verbose_name = 'Student'
+        verbose_name_plural = 'Students'
+        indexes = [
+            models.Index(fields=['college']),
+        ]
+
+    def __str__(self):
+        return f"{self.user.email} - {self.roll_number}"
+
+
+class CompanyPack(models.Model):
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='company_packs')
+    company_name = models.CharField(max_length=100)
+    description = models.TextField(blank=True, null=True)
+    refresh_date = models.DateField()
+    version = models.IntegerField(default=1)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'tutor_companypack'
+        verbose_name = 'Company Pack'
+        verbose_name_plural = 'Company Packs'
+        unique_together = [['college', 'company_name', 'version']]
+
+    def __str__(self):
+        return f"{self.company_name} v{self.version} ({self.college.name})"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from django.core.cache import cache
+        cache.delete(f"dashboard_summary_{self.college_id}")
+
+
+
+class TutorQuestion(models.Model):
+    company_pack = models.ForeignKey(CompanyPack, on_delete=models.CASCADE, related_name='questions')
+    question_text = models.TextField()
+    expected_keywords = ArrayField(models.CharField(max_length=255))
+    rubric_guidelines = models.TextField()
+    difficulty = models.CharField(
+        max_length=20,
+        choices=[('easy', 'Easy'), ('medium', 'Medium'), ('hard', 'Hard')]
+    )
+    bloom_level = models.CharField(
+        max_length=20,
+        choices=[
+            ('remember', 'Remember'),
+            ('understand', 'Understand'),
+            ('apply', 'Apply'),
+            ('analyze', 'Analyze'),
+            ('evaluate', 'Evaluate'),
+            ('create', 'Create')
+        ]
+    )
+
+    class Meta:
+        db_table = 'tutor_question'
+        verbose_name = 'Tutor Question'
+        verbose_name_plural = 'Tutor Questions'
+        indexes = [
+            models.Index(fields=['company_pack']),
+        ]
+
+    def __str__(self):
+        return f"{self.company_pack.company_name} - Q{self.id}"
+
+
+class TutorInterviewSession(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='sessions')
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='sessions')
+    company_pack = models.ForeignKey(CompanyPack, on_delete=models.SET_NULL, null=True, blank=True)
+    interview_type = models.CharField(
+        max_length=20,
+        choices=[
+            ('technical', 'Technical'),
+            ('hr', 'HR'),
+            ('company_specific', 'Company Specific')
+        ]
+    )
+    current_state = models.CharField(max_length=50, default='Session Created')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+    duration_seconds = models.IntegerField(default=0)
+    status = models.CharField(
+        max_length=20,
+        default='ongoing',
+        choices=[
+            ('ongoing', 'Ongoing'),
+            ('completed', 'Completed'),
+            ('abandoned', 'Abandoned')
+        ]
+    )
+    # TASK-010 Memory tracking
+    session_score = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    session_summary = models.TextField(blank=True, default='')
+
+    class Meta:
+        db_table = 'tutor_interviewsession'
+        verbose_name = 'Tutor Interview Session'
+        verbose_name_plural = 'Tutor Interview Sessions'
+        indexes = [
+            models.Index(fields=['student']),
+            models.Index(fields=['college']),
+        ]
+
+    def __str__(self):
+        return f"MockSession {self.id} - {self.student.user.email}"
+
+
+class Answer(models.Model):
+    session = models.ForeignKey(TutorInterviewSession, on_delete=models.CASCADE, related_name='answers')
+    question = models.ForeignKey(TutorQuestion, on_delete=models.SET_NULL, null=True, blank=True)
+    transcript_text = models.TextField()
+    audio_duration_seconds = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_answer'
+        verbose_name = 'Answer'
+        verbose_name_plural = 'Answers'
+
+    def __str__(self):
+        return f"Answer {self.id} - Session {self.session.id}"
+
+
+class SemanticEvaluation(models.Model):
+    answer = models.ForeignKey(Answer, on_delete=models.CASCADE, related_name='semantic_evaluations')
+    score = models.DecimalField(max_digits=4, decimal_places=2)
+    evidence_quotes = ArrayField(models.TextField(), default=list, blank=True)
+    matching_concepts = ArrayField(models.CharField(max_length=100), default=list, blank=True)
+    missing_concepts = ArrayField(models.CharField(max_length=100), default=list, blank=True)
+    strengths = models.TextField(blank=True, default='')
+    weaknesses = models.TextField(blank=True, default='')
+    confidence = models.DecimalField(max_digits=3, decimal_places=2)
+    feedback = models.TextField(blank=True, default='')
+    evaluator_model = models.CharField(max_length=50)
+    # TASK-009 v3: Explainability & auditability
+    recommended_topics = ArrayField(
+        models.CharField(max_length=200),
+        default=list,
+        blank=True,
+    )
+    score_explanation = ArrayField(
+        models.CharField(max_length=300),
+        default=list,
+        blank=True,
+    )
+    evaluation_version = models.CharField(max_length=10, default='v2')
+
+    class Meta:
+        db_table = 'tutor_semanticevaluation'
+        verbose_name = 'Semantic Evaluation'
+        verbose_name_plural = 'Semantic Evaluations'
+
+    def __str__(self):
+        return f"SemEval {self.id} - Answer {self.answer.id}"
+
+
+class VoiceEvaluation(models.Model):
+    answer = models.ForeignKey(Answer, on_delete=models.CASCADE, related_name='voice_evaluations')
+    pace_wpm = models.IntegerField()
+    filler_words_count = models.IntegerField()
+    filler_words_detected = ArrayField(models.CharField(max_length=50), default=list, blank=True)
+    pause_duration_seconds = models.DecimalField(max_digits=4, decimal_places=2)
+    clarity_score = models.DecimalField(max_digits=3, decimal_places=2, null=True, blank=True)
+    transcription_confidence = models.DecimalField(max_digits=3, decimal_places=2)
+    voice_metrics_version = models.CharField(max_length=20, default='v1')
+    # TASK-009 v3: Audio quality gate
+    voice_quality_low = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = 'tutor_voiceevaluation'
+        verbose_name = 'Voice Evaluation'
+        verbose_name_plural = 'Voice Evaluations'
+
+    def __str__(self):
+        return f"VoiceEval {self.id} - Answer {self.answer.id}"
+
+
+class StudentProfile(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='profiles')
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='profiles')
+    weak_concepts = ArrayField(models.CharField(max_length=100), default=list, blank=True)
+    strong_concepts = ArrayField(models.CharField(max_length=100), default=list, blank=True)
+    improvement_trend = models.DecimalField(max_digits=4, decimal_places=2, default=0.00)
+    readiness_index = models.DecimalField(max_digits=4, decimal_places=2, default=0.00)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    # TASK-009 v3: Incremental PRI aggregates (O(1) computation)
+    total_semantic_score_sum = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    total_semantic_count = models.IntegerField(default=0)
+    total_voice_score_sum = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    total_voice_count = models.IntegerField(default=0)
+    total_concepts_covered = models.IntegerField(default=0)
+    total_concepts_expected = models.IntegerField(default=0)
+    completed_sessions = models.IntegerField(default=0)
+    total_sessions = models.IntegerField(default=0)
+
+    # TASK-009 v3: Improvement tracking (the moat)
+    first_pri = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    latest_pri = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    best_pri = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+
+    # TASK-010 Long-Term Memory
+    profile_summary = models.TextField(blank=True, default='')
+    concept_mastery = models.JSONField(default=dict, blank=True)
+    recurring_mistakes = models.JSONField(default=dict, blank=True)
+    stale_concepts = models.JSONField(default=dict, blank=True)
+    concept_last_tested = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = 'tutor_studentprofile'
+        verbose_name = 'Student Profile'
+        verbose_name_plural = 'Student Profiles'
+        indexes = [
+            models.Index(fields=['student']),
+        ]
+
+    def __str__(self):
+        return f"Profile {self.student.roll_number}"
+
+
+class StudentProfileSnapshot(models.Model):
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='profile_snapshots')
+    session = models.ForeignKey(TutorInterviewSession, on_delete=models.CASCADE, related_name='profile_snapshots')
+    profile_summary = models.TextField(blank=True, default='')
+    readiness_index = models.DecimalField(max_digits=5, decimal_places=2)
+    concept_mastery = models.JSONField(default=dict, blank=True)
+    recurring_mistakes = models.JSONField(default=dict, blank=True)
+    stale_concepts = models.JSONField(default=dict, blank=True)
+    generated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'tutor_studentprofilesnapshot'
+        verbose_name = 'Student Profile Snapshot'
+        verbose_name_plural = 'Student Profile Snapshots'
+        ordering = ['-generated_at']
+
+    def __str__(self):
+        return f"Snapshot {self.id} for {self.student.roll_number}"
+
+
+class StaffProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='staff_profile')
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='staff_profiles')
+    role = models.CharField(max_length=50, default='placement_officer')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'tutor_staffprofile'
+        verbose_name = 'Staff Profile'
+        verbose_name_plural = 'Staff Profiles'
+
+    def __str__(self):
+        return f"{self.user.email} - {self.role} ({self.college.name})"
+
+
+class CohortAnalyticsSnapshot(models.Model):
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='cohort_snapshots')
+    generated_at = models.DateTimeField(auto_now_add=True)
+    avg_pri = models.DecimalField(max_digits=5, decimal_places=2)
+    completion_rate = models.DecimalField(max_digits=5, decimal_places=2)
+    active_students = models.IntegerField()
+    weak_concepts = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        db_table = 'tutor_cohortanalyticssnapshot'
+        verbose_name = 'Cohort Analytics Snapshot'
+        verbose_name_plural = 'Cohort Analytics Snapshots'
+        ordering = ['-generated_at']
+
+    def __str__(self):
+        return f"Cohort Snapshot {self.id} for {self.college.name} at {self.generated_at}"
+
+
+
+class SurveyRecord(models.Model):
+    session = models.ForeignKey(TutorInterviewSession, on_delete=models.CASCADE, related_name='surveys')
+    student = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='surveys')
+    score_trust_rating = models.IntegerField(null=True, blank=True)
+    feedback_text = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_surveyrecord'
+        verbose_name = 'Survey Record'
+        verbose_name_plural = 'Survey Records'
+
+    def __str__(self):
+        return f"Survey {self.id} - Session {self.session.id}"
+
+
+class AuditLog(models.Model):
+    college = models.ForeignKey(PlacementCell, on_delete=models.CASCADE, related_name='audit_logs')
+    user_id = models.IntegerField()
+    action_type = models.CharField(max_length=100)
+    target_object = models.CharField(max_length=100)
+    details = models.TextField(blank=True, null=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_auditlog'
+        verbose_name = 'Audit Log'
+        verbose_name_plural = 'Audit Logs'
+        indexes = [
+            models.Index(fields=['college']),
+        ]
+
+    def __str__(self):
+        return f"AuditLog {self.id} - {self.action_type}"
+
+
+class AsyncJob(models.Model):
+    id = models.CharField(max_length=100, primary_key=True)
+    session = models.ForeignKey(TutorInterviewSession, on_delete=models.CASCADE, related_name='async_jobs')
+    status = models.CharField(
+        max_length=20,
+        default='processing',
+        choices=[
+            ('processing', 'Processing'),
+            ('completed', 'Completed'),
+            ('failed', 'Failed')
+        ]
+    )
+    progress = models.IntegerField(default=0)
+    error_code = models.CharField(max_length=100, blank=True, null=True)
+    result_payload = models.JSONField(blank=True, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    task_type = models.CharField(max_length=50, blank=True, null=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'tutor_asyncjob'
+        verbose_name = 'Async Job'
+        verbose_name_plural = 'Async Jobs'
+
+    def __str__(self):
+        return f"Job {self.id} ({self.status})"

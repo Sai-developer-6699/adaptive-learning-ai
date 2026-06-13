@@ -1281,3 +1281,895 @@ def get_course_material(request):
         # Return fallback text
         fallback = f"# {concept.replace('_', ' ').title()}\n\nSorry, the learning material for this concept is currently offline. Please try again later."
         return Response({'content': fallback}, status=status.HTTP_200_OK)
+
+
+# ── Voice Interview Pipeline v1 Endpoints ─────────────────────────────────────
+from tutor.models import (
+    PlacementCell, Student, CompanyPack, TutorQuestion,
+    TutorInterviewSession, Answer, SemanticEvaluation,
+    VoiceEvaluation, StudentProfile, SurveyRecord, AuditLog, AsyncJob
+)
+import uuid
+from tutor.tasks import process_evaluation_task
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def create_interview_session(request):
+    """
+    POST /api/v1/interview/session/create/
+    Access: Student only.
+    """
+    user = request.user
+    try:
+        student = Student.objects.get(user=user)
+    except Student.DoesNotExist:
+        return Response(
+            {"success": False, "error": {"code": "NOT_A_STUDENT", "message": "Only registered students can start interview sessions."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    company_pack_id = request.data.get("company_pack_id")
+    interview_type = request.data.get("interview_type", "technical")
+
+    company_pack = get_object_or_404(CompanyPack, id=company_pack_id, college=student.college)
+
+    from django.db import transaction
+    with transaction.atomic():
+        session = TutorInterviewSession.objects.create(
+            student=student,
+            college=student.college,
+            company_pack=company_pack,
+            interview_type=interview_type,
+            current_state="Session Created",
+            status="ongoing"
+        )
+        
+        # Increment total_sessions on StudentProfile
+        profile, _ = StudentProfile.objects.get_or_create(
+            student=student,
+            college=student.college
+        )
+        profile = StudentProfile.objects.select_for_update().get(id=profile.id)
+        profile.total_sessions += 1
+        profile.save(update_fields=["total_sessions", "updated_at"])
+
+    return Response({
+        "session_id": session.id,
+        "current_state": session.current_state,
+        "status": session.status,
+        "created_at": session.created_at.isoformat()
+    }, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def submit_audio(request, session_id):
+    """
+    POST /api/v1/interview/session/{id}/submit-audio/
+    Expects multipart form-data: audio_file, question_id, duration_seconds.
+    """
+    user = request.user
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+
+    # Tenant isolation check
+    if session.student.user != user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    audio_file = request.FILES.get("audio_file")
+    question_id = request.data.get("question_id")
+    duration_seconds = request.data.get("duration_seconds")
+
+    if not audio_file:
+        return Response(
+            {"success": False, "error": {"code": "MISSING_AUDIO", "message": "Audio file is required."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not question_id:
+        return Response(
+            {"success": False, "error": {"code": "MISSING_QUESTION_ID", "message": "Question ID is required."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    try:
+        duration_seconds = float(duration_seconds)
+    except (ValueError, TypeError):
+        return Response(
+            {"success": False, "error": {"code": "INVALID_DURATION", "message": "Duration seconds must be a valid float number."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Duration limits validation: Minimum 2 seconds, Maximum 180 seconds
+    if duration_seconds < 2.0 or duration_seconds > 180.0:
+        return Response(
+            {"success": False, "error": {"code": "AUDIO_OUT_OF_BOUNDS", "message": "Audio duration must be between 2 and 180 seconds."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    question = get_object_or_404(TutorQuestion, id=question_id, company_pack=session.company_pack)
+
+    # Save audio_file temporarily inside MEDIA_ROOT/temp_audio/
+    temp_dir = os.path.join(settings.MEDIA_ROOT, "temp_audio")
+    os.makedirs(temp_dir, exist_ok=True)
+    
+    unique_suffix = uuid.uuid4().hex
+    temp_filename = f"student_{session.id}_q_{question.id}_{unique_suffix}.wav"
+    temp_path = os.path.join(temp_dir, temp_filename)
+
+    with open(temp_path, "wb+") as destination:
+        for chunk in audio_file.chunks():
+            destination.write(chunk)
+
+    # Create AsyncJob entry to track execution
+    job_uuid = str(uuid.uuid4())
+    job = AsyncJob.objects.create(
+        id=job_uuid,
+        session=session,
+        status="processing",
+        progress=0
+    )
+
+    # Verify background worker connection if not in eager testing mode
+    try:
+        from celery import current_app
+        if not getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False):
+            with current_app.connection() as conn:
+                conn.ensure_connection(max_retries=1)
+    except Exception as e:
+        logger.error(f"Celery broker/worker is unavailable: {e}")
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        return Response(
+            {"status": "service_unavailable", "message": "Background worker unavailable"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+
+    # Dispatch Celery Task A (process_evaluation_task)
+    process_evaluation_task.delay(
+        session_id=session.id,
+        question_id=question.id,
+        audio_file_path=temp_path,
+        duration_seconds=duration_seconds,
+        job_id=job_uuid
+    )
+
+    return Response({
+        "task_id": job_uuid,
+        "status": "processing"
+    }, status=status.HTTP_202_ACCEPTED)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_task_status(request, task_id):
+    """
+    GET /api/v1/tasks/{task_id}/
+    """
+    job = get_object_or_404(AsyncJob, id=task_id)
+
+    # Tenant isolation check
+    if job.session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    response_data = {
+        "task_id": job.id,
+        "status": job.status,
+        "progress": job.progress,
+        "error": job.error_code
+    }
+
+    if job.status == "completed" and job.result_payload:
+        response_data["evaluation_id"] = job.result_payload.get("evaluation_id")
+        response_data["next_question_id"] = job.result_payload.get("next_question_id")
+    else:
+        response_data["evaluation_id"] = None
+        response_data["next_question_id"] = None
+
+    return Response(response_data, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_session_status(request, session_id):
+    """
+    GET /api/v1/interview/session/{id}/status/
+    """
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+
+    # Tenant check
+    if session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    all_questions = TutorQuestion.objects.filter(company_pack=session.company_pack).order_by('id')
+    total_questions = all_questions.count()
+    
+    answered_count = Answer.objects.filter(session=session).count()
+
+    current_question_id = None
+    if session.status == "ongoing":
+        # Find next unanswered question
+        answered_ids = Answer.objects.filter(session=session).values_list('question_id', flat=True)
+        for q in all_questions:
+            if q.id not in answered_ids:
+                current_question_id = q.id
+                break
+
+    return Response({
+        "session_id": session.id,
+        "state": session.current_state,
+        "question_number": min(answered_count + 1, total_questions),
+        "total_questions": total_questions,
+        "current_question_id": current_question_id,
+        "remaining_time": 180
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_session_next_question(request, session_id):
+    """
+    GET /api/v1/interview/session/{id}/next-question/
+    """
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+
+    if session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    all_questions = TutorQuestion.objects.filter(company_pack=session.company_pack).order_by('id')
+    answered_ids = Answer.objects.filter(session=session).values_list('question_id', flat=True)
+    
+    next_question = None
+    for q in all_questions:
+        if q.id not in answered_ids:
+            next_question = q
+            break
+
+    if not next_question:
+        return Response(
+            {"success": False, "error": {"code": "NO_MORE_QUESTIONS", "message": "All questions have been completed."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    output_filename = f"session_{session.id}_question_{next_question.id}.wav"
+    audio_path = os.path.join(settings.MEDIA_ROOT, "questions", output_filename)
+
+    # Ensure TTS audio is pre-synthesized
+    from tutor.services.tts_service import tts_service
+    if not os.path.exists(audio_path):
+        tts_service.generate_speech(next_question.question_text, audio_path)
+
+    return Response({
+        "question_id": next_question.id,
+        "question_text": next_question.question_text,
+        "audio_url": f"{settings.MEDIA_URL}questions/{output_filename}"
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_session_report(request, session_id):
+    """
+    GET /api/v1/interview/session/{id}/report/
+    """
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+
+    if session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    answers = Answer.objects.filter(session=session)
+    if not answers.exists():
+        return Response(
+            {"success": False, "error": {"code": "NO_ANSWERS", "message": "No answers exist for this session yet."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Calculate average scores
+    semevals = SemanticEvaluation.objects.filter(answer__in=answers)
+    voicevals = VoiceEvaluation.objects.filter(answer__in=answers)
+
+    avg_sem = sum([float(se.score) for se in semevals]) / semevals.count() if semevals.exists() else 0.0
+    
+    valid_voice_scores = [float(ve.clarity_score) * 100 for ve in voicevals if ve.clarity_score is not None]
+    if valid_voice_scores:
+        avg_voice = sum(valid_voice_scores) / len(valid_voice_scores)
+    else:
+        avg_voice = None
+
+    if avg_voice is not None:
+        readiness = (avg_sem * 10 + avg_voice) / 2
+    else:
+        readiness = avg_sem * 10
+
+    # Collect strengths and weaknesses
+    strengths = []
+    weaknesses = []
+    for se in semevals:
+        if se.strengths:
+            strengths.extend([s.strip() for s in se.strengths.split(';') if s.strip()])
+        if se.weaknesses:
+            weaknesses.extend([w.strip() for w in se.weaknesses.split(';') if w.strip()])
+
+    # Collect concepts
+    mentioned = []
+    missing = []
+    for se in semevals:
+        mentioned.extend(se.matching_concepts)
+        missing.extend(se.missing_concepts)
+
+    return Response({
+        "semantic_score": int(avg_sem * 10),
+        "voice_score": int(avg_voice) if avg_voice is not None else None,
+        "readiness_score": int(readiness),
+        "mentioned_concepts": list(set(mentioned)),
+        "missing_concepts": list(set(missing)),
+        "strengths": strengths[:3],
+        "weaknesses": weaknesses[:3],
+        "confidence": round(sum([float(se.confidence) for se in semevals]) / semevals.count(), 2) if semevals.exists() else 0.90,
+        "recommended_topics": [session.company_pack.company_name]
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_question_evaluation(request, session_id, qid):
+    """
+    GET /api/v1/interview/session/{id}/question/{qid}/evaluation/
+    """
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+
+    if session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    answer = get_object_or_404(Answer, session=session, question_id=qid)
+    
+    semeval = get_object_or_404(SemanticEvaluation, answer=answer)
+    voiceval = get_object_or_404(VoiceEvaluation, answer=answer)
+
+    return Response({
+        "semantic_score": int(float(semeval.score) * 10),
+        "voice_score": int(float(voiceval.clarity_score) * 100) if voiceval.clarity_score is not None else None,
+        "strengths": [s.strip() for s in semeval.strengths.split(';') if s.strip()] if semeval.strengths else [],
+        "weaknesses": [w.strip() for w in semeval.weaknesses.split(';') if w.strip()] if semeval.weaknesses else [],
+        "missing_concepts": semeval.missing_concepts
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_student_dashboard(request, student_id):
+    """
+    GET /api/v1/dashboard/student/{student_id}/
+    """
+    user = request.user
+    
+    is_staff_or_admin = user.is_staff or user.is_superuser
+    
+    student = get_object_or_404(Student, id=student_id)
+        
+    if not is_staff_or_admin:
+        try:
+            current_student = Student.objects.get(user=user)
+            if current_student.id != student.id:
+                return Response(
+                    {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        except Student.DoesNotExist:
+            return Response(
+                {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+                status=status.HTTP_403_FORBIDDEN
+            )
+            
+    profile = StudentProfile.objects.filter(student=student).order_by('-updated_at').first()
+    if not profile:
+        return Response({
+            "student_id": student.id,
+            "roll_number": student.roll_number,
+            "readiness_score": 0,
+            "improvement_trend": 0.00,
+            "interviews_completed": 0,
+            "weak_concepts": [],
+            "strong_concepts": [],
+            "profile_summary": "",
+            "recurring_mistakes": {},
+            "stale_concepts": {},
+            "recommended_topics": [],
+            "improvement_since_first": 0.00
+        })
+        
+    improvement = float(profile.latest_pri - profile.first_pri) if (profile.latest_pri is not None and profile.first_pri is not None) else 0.00
+        
+    # Collect recommended topics from recent semantic evaluations
+    semevals = SemanticEvaluation.objects.filter(
+        answer__session__student=student
+    ).order_by('-answer__session__created_at')[:10]
+    rec_topics = []
+    for se in semevals:
+        if se.recommended_topics:
+            rec_topics.extend(se.recommended_topics)
+    # Deduplicate and limit to 5
+    rec_topics = list(dict.fromkeys(rec_topics))[:5]
+        
+    return Response({
+        "student_id": student.id,
+        "roll_number": student.roll_number,
+        "readiness_score": int(profile.readiness_index),
+        "improvement_trend": float(profile.improvement_trend),
+        "interviews_completed": profile.completed_sessions,
+        "weak_concepts": profile.weak_concepts or [],
+        "strong_concepts": profile.strong_concepts or [],
+        "profile_summary": profile.profile_summary or "",
+        "recurring_mistakes": profile.recurring_mistakes or {},
+        "stale_concepts": profile.stale_concepts or {},
+        "recommended_topics": rec_topics,
+        "improvement_since_first": round(improvement, 2)
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_cohort_readiness(request):
+    """
+    GET /api/v1/dashboard/cohort-readiness/
+    Only accessible by Placement Officers / Instructors / Admins
+    """
+    from rest_framework.pagination import PageNumberPagination
+    user = request.user
+    if not (user.is_staff or user.is_superuser):
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    students = Student.objects.all().select_related('user').order_by('id')
+
+    paginator = PageNumberPagination()
+    paginator.page_size = 10
+    page = paginator.paginate_queryset(students, request)
+
+    # Bulk query StudentProfiles and TutorInterviewSessions to prevent N+1 queries
+    student_ids = [student.id for student in page]
+    
+    profiles_dict = {}
+    profiles = StudentProfile.objects.filter(student_id__in=student_ids)
+    for p in profiles:
+        if p.student_id not in profiles_dict or p.updated_at > profiles_dict[p.student_id].updated_at:
+            profiles_dict[p.student_id] = p
+
+    sessions_dict = {}
+    sessions = TutorInterviewSession.objects.filter(student_id__in=student_ids).order_by('student_id', '-created_at')
+    for s in sessions:
+        if s.student_id not in sessions_dict:
+            sessions_dict[s.student_id] = s
+
+    results = []
+    for student in page:
+        profile = profiles_dict.get(student.id)
+        last_session = sessions_dict.get(student.id)
+        last_active = last_session.created_at.isoformat() if last_session else (profile.updated_at.isoformat() if profile else None)
+
+        results.append({
+            "student_id": student.id,
+            "student_name": student.user.name or student.user.email,
+            "readiness_score": int(profile.readiness_index) if profile else 0,
+            "interviews_completed": profile.completed_sessions if profile else 0,
+            "last_active": last_active
+        })
+
+    return paginator.get_paginated_response(results)
+
+
+from django.core.cache import cache
+from django.db.models import Avg, Sum, Count, Q, F
+from django.conf import settings
+from tutor.models import (
+    PlacementCell, Student, StudentProfile, StudentProfileSnapshot,
+    CohortAnalyticsSnapshot, SurveyRecord, TutorInterviewSession,
+    CompanyPack, TutorQuestion, SemanticEvaluation, StaffProfile
+)
+
+
+def get_user_college(user):
+    """
+    Helper to safely retrieve the college for a student or staff member.
+    """
+    if hasattr(user, 'staff_profile') and user.staff_profile:
+        return user.staff_profile.college
+    if hasattr(user, 'student') and user.student:
+        return user.student.college
+    return None
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_dashboard_summary(request):
+    """
+    GET /api/v1/dashboard/summary/
+    Only accessible by Placement Officers / Instructors / Admins
+    """
+    user = request.user
+    if not (user.is_staff or user.is_superuser):
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    college = get_user_college(user)
+    if not college:
+        return Response(
+            {"success": False, "error": {"code": "NO_COLLEGE", "message": "No college associated with this staff user."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # 1. Attempt to fetch cached summary metrics
+    cache_key = f"dashboard_summary_{college.id}"
+    cached_data = cache.get(cache_key)
+    if cached_data:
+        return Response(cached_data, status=status.HTTP_200_OK)
+
+    # 2. Get latest snapshot or generate one live
+    snapshot = CohortAnalyticsSnapshot.objects.filter(college=college).first()
+    if not snapshot:
+        # Generate live snapshot
+        from tutor.services.memory_service import memory_service
+        memory_service.generate_cohort_snapshot(college.id)
+        snapshot = CohortAnalyticsSnapshot.objects.filter(college=college).first()
+
+    # 3. Calculate additional cohort metrics (Drives, Adoption, Survey, Risks)
+    cohort_size = Student.objects.filter(college=college).count()
+    
+    # Drives & Eligibility
+    drive_data = []
+    packs = CompanyPack.objects.filter(college=college)
+    for pack in packs:
+        # Count students eligible (PRI >= 60)
+        eligible_count = StudentProfile.objects.filter(
+            college=college,
+            readiness_index__gte=60.0
+        ).count()
+
+        # Find most common missing concepts for this company pack
+        missing_concepts_counts = {}
+        evals = SemanticEvaluation.objects.filter(
+            answer__question__company_pack=pack
+        )
+        for ev in evals:
+            for c in (ev.missing_concepts or []):
+                missing_concepts_counts[c] = missing_concepts_counts.get(c, 0) + 1
+        
+        # Sort and take top 3
+        sorted_missing = sorted(missing_concepts_counts.items(), key=lambda x: x[1], reverse=True)[:3]
+        common_missing = [item[0] for item in sorted_missing]
+
+        drive_data.append({
+            "company": pack.company_name,
+            "eligible_students_count": eligible_count,
+            "common_missing_concepts": common_missing
+        })
+
+    # Adoption KPIs
+    profiles = StudentProfile.objects.filter(college=college)
+    sum_sessions = profiles.aggregate(sum_sess=Sum('completed_sessions'))['sum_sess'] or 0
+    students_with_profiles = profiles.count()
+    interviews_per_student = round(sum_sessions / students_with_profiles, 1) if students_with_profiles > 0 else 0.0
+
+    # Repeat usage rate
+    students_with_completed = profiles.filter(completed_sessions__gte=1).count()
+    repeat_students = profiles.filter(completed_sessions__gte=2).count()
+    repeat_usage_rate = round((repeat_students / students_with_completed) * 100.0, 1) if students_with_completed > 0 else 0.0
+
+    # Survey KPI (average score trust)
+    score_trust_avg = SurveyRecord.objects.filter(
+        student__college=college
+    ).aggregate(avg_trust=Avg('score_trust_rating'))['avg_trust'] or 0.0
+    score_trust = round(float(score_trust_avg), 1)
+
+    # Risk KPIs (PRI < 50, completion < 40%, or inactive > 14 days)
+    from django.utils import timezone
+    from datetime import timedelta
+    active_cutoff = timezone.now() - timedelta(days=14)
+    
+    inactive_student_ids = Student.objects.filter(college=college).exclude(
+        sessions__created_at__gte=active_cutoff
+    ).values_list('id', flat=True)
+
+    risk_students_count = profiles.filter(
+        Q(readiness_index__lt=50.0) |
+        Q(completed_sessions__lt=1) |
+        Q(total_sessions__gt=0, completed_sessions__lt=F('total_sessions') * 0.40) |
+        Q(student_id__in=inactive_student_ids)
+    ).distinct().count()
+
+    response_payload = {
+        "cohort_size": cohort_size,
+        "average_pri": float(snapshot.avg_pri) if snapshot else 0.0,
+        "completion_rate": float(snapshot.completion_rate) if snapshot else 0.0,
+        "weak_concepts": snapshot.weak_concepts if snapshot else [],
+        "upcoming_drives": drive_data,
+        "interviews_per_student": interviews_per_student,
+        "repeat_usage_rate": repeat_usage_rate,
+        "average_score_trust": score_trust,
+        "at_risk_students_count": risk_students_count
+    }
+
+    cache.set(cache_key, response_payload, 3600)
+    return Response(response_payload, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_student_recommendations(request, student_id):
+    """
+    GET /api/v1/dashboard/student/{id}/recommendations/
+    """
+    student = get_object_or_404(Student, id=student_id)
+    user = request.user
+
+    # Strict Security Enforcements
+    is_staff = hasattr(user, 'staff_profile') and user.staff_profile and user.staff_profile.college == student.college
+    is_student_self = student.user == user
+    if not (is_student_self or is_staff or user.is_superuser):
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    profile = StudentProfile.objects.filter(student=student).first()
+    if not profile:
+        return Response({"recommendations": []}, status=status.HTTP_200_OK)
+
+    # 1. Retrieve config thresholds from settings
+    p1_threshold = getattr(settings, 'RECOMMENDATION_P1_THRESHOLD', 5.0)
+    p2_threshold = getattr(settings, 'RECOMMENDATION_P2_THRESHOLD', 2.0)
+
+    # 2. Collect variables
+    concept_mastery = profile.concept_mastery or {}
+    recurring_mistakes = profile.recurring_mistakes or {}
+    stale_concepts = profile.stale_concepts or {}
+    concept_last_tested = profile.concept_last_tested or {}
+    now = timezone.now()
+
+    recommendations_list = []
+    for concept in concept_mastery.keys():
+        weakness_frequency = recurring_mistakes.get(concept, 0)
+        stale_val = 1 if stale_concepts.get(concept, False) else 0
+
+        # Recency val: days inactive
+        last_tested_str = concept_last_tested.get(concept)
+        if last_tested_str:
+            try:
+                from datetime import datetime
+                last_tested_dt = datetime.fromisoformat(last_tested_str)
+                if timezone.is_naive(last_tested_dt):
+                    last_tested_dt = timezone.make_aware(last_tested_dt)
+                days_inactive = (now - last_tested_dt).days
+            except Exception:
+                days_inactive = 30
+        else:
+            days_inactive = 30
+        recency_val = min(days_inactive, 30)
+
+        # Concept Importance: number of questions in system
+        concept_importance = TutorQuestion.objects.filter(company_pack__company_name=concept).count()
+
+        # Normalize inputs on a 0-10 scale
+        weakness_frequency_score = min(float(weakness_frequency) * 3.5, 10.0)
+        concept_importance_score = min(float(concept_importance), 10.0)
+        stale_score = float(stale_val) * 10.0
+
+        # Formula: 0.6 * weakness_frequency_score + 0.3 * concept_importance_score + 0.1 * stale_score
+        rec_score = (weakness_frequency_score * 0.6) + (concept_importance_score * 0.3) + (stale_score * 0.1)
+
+        # Map Priority and Impact Tiers
+        if rec_score >= p1_threshold:
+            priority = "P1"
+            impact = "HIGH"
+        elif rec_score >= p2_threshold:
+            priority = "P2"
+            impact = "MEDIUM"
+        else:
+            priority = "P3"
+            impact = "LOW"
+
+        # Formulate reason
+        reasons = []
+        if weakness_frequency > 1:
+            reasons.append("Frequently answered incorrectly")
+        if concept in (profile.weak_concepts or []):
+            reasons.append("Recently identified as a weakness")
+        if stale_val == 1:
+            reasons.append("Not practiced recently")
+        if concept_importance > 0:
+            reasons.append("Appears in company interview packs")
+        if not reasons:
+            reasons.append("General practice recommended")
+
+        recommendations_list.append({
+            "concept": concept,
+            "priority": priority,
+            "impact": impact,
+            "reasons": reasons
+        })
+
+    # Sort descending by priority score (high to low priority)
+    recommendations_list = sorted(recommendations_list, key=lambda x: x["priority"])[:3]
+    return Response({"recommendations": recommendations_list}, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_student_timeline(request, student_id):
+    """
+    GET /api/v1/dashboard/student/{id}/timeline/
+    """
+    student = get_object_or_404(Student, id=student_id)
+    user = request.user
+
+    # Strict Security Enforcements
+    is_staff = hasattr(user, 'staff_profile') and user.staff_profile and user.staff_profile.college == student.college
+    is_student_self = student.user == user
+    if not (is_student_self or is_staff or user.is_superuser):
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    snapshots = StudentProfileSnapshot.objects.filter(student=student).order_by('generated_at')
+    timeline_data = []
+    for snap in snapshots:
+        timeline_data.append({
+            "date": snap.generated_at.date().isoformat(),
+            "pri": int(snap.readiness_index)
+        })
+
+    return Response(timeline_data, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_cohort_recommendations(request):
+    """
+    GET /api/v1/dashboard/cohort/recommendations/
+    """
+    user = request.user
+    if not (user.is_staff or user.is_superuser):
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    college = get_user_college(user)
+    if not college:
+        return Response(
+            {"success": False, "error": {"code": "NO_COLLEGE", "message": "No college associated with this staff user."}},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Aggregate recurring mistakes across the college
+    profiles = StudentProfile.objects.filter(college=college)
+    concept_failures = {}
+    
+    for p in profiles:
+        recurring_mistakes = p.recurring_mistakes or {}
+        for concept, count in recurring_mistakes.items():
+            if count > 0:
+                concept_failures[concept] = concept_failures.get(concept, 0) + 1
+
+    sorted_cohort_mistakes = sorted(concept_failures.items(), key=lambda x: x[1], reverse=True)[:3]
+    
+    recommended_topics = []
+    for concept, count in sorted_cohort_mistakes:
+        recommended_topics.append({
+            "concept": concept,
+            "affected_students": count
+        })
+
+    return Response({"top_training_topics": recommended_topics}, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_admin_dashboard(request):
+    """
+    GET /api/v1/dashboard/admin/
+    """
+    if not request.user.is_superuser:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    from django.db import connection
+    from tutor.models import AsyncJob
+    
+    import time
+    
+    # Measure database health & latency
+    start_db = time.perf_counter()
+    try:
+        connection.ensure_connection()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        db_status = "healthy"
+        db_latency = round((time.perf_counter() - start_db) * 1000.0, 1)
+    except Exception:
+        db_status = "unhealthy"
+        db_latency = -1.0
+
+    # Measure Redis health & latency
+    start_redis = time.perf_counter()
+    try:
+        from django_redis import get_redis_connection
+        redis_conn = get_redis_connection("default")
+        redis_conn.ping()
+        redis_status = "healthy"
+        redis_latency = round((time.perf_counter() - start_redis) * 1000.0, 1)
+    except Exception:
+        redis_status = "unhealthy"
+        redis_latency = -1.0
+
+    # Fetch Celery Queue Depth
+    celery_queue_depth = 0
+    try:
+        from django_redis import get_redis_connection
+        redis_conn = get_redis_connection("default")
+        for queue in ["evaluation_queue", "tts_queue", "celery"]:
+            celery_queue_depth += redis_conn.llen(queue)
+    except Exception:
+        pass
+
+    total_students = Student.objects.count()
+    from django.utils import timezone
+    from datetime import timedelta
+    active_students = Student.objects.filter(
+        sessions__created_at__gte=timezone.now() - timedelta(days=7)
+    ).distinct().count()
+
+    completed_jobs = AsyncJob.objects.filter(status='completed', duration_ms__isnull=False)
+    if completed_jobs.exists():
+        avg_duration = completed_jobs.aggregate(avg_dur=Avg('duration_ms'))['avg_dur'] / 1000.0
+    else:
+        jobs = AsyncJob.objects.filter(status='completed')
+        durations = []
+        for job in jobs:
+            durations.append((job.updated_at - job.created_at).total_seconds())
+        avg_duration = sum(durations) / len(durations) if durations else 2.5
+    
+    stt_latency = round(avg_duration * 0.40, 2)
+    evaluation_latency = round(avg_duration * 0.60, 2)
+
+    return Response({
+        "active_students": active_students,
+        "interviews_completed": TutorInterviewSession.objects.filter(status='completed').count(),
+        "average_pri": round(float(StudentProfile.objects.aggregate(avg_pri=Avg('readiness_index'))['avg_pri'] or 0.0), 1),
+        "system_health": {
+            "database": db_status,
+            "database_latency_ms": db_latency,
+            "redis": redis_status,
+            "redis_latency_ms": redis_latency,
+            "celery_queue_depth": celery_queue_depth
+        },
+        "stt_latency_seconds": stt_latency,
+        "evaluation_latency_seconds": evaluation_latency
+    }, status=status.HTTP_200_OK)
+
+
+
