@@ -92,9 +92,24 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'neurotutor.wsgi.application'
 
-# Database: PostgreSQL when DB_NAME is set, else SQLite for local dev
+# Database: PostgreSQL when DB_NAME or DATABASE_URL is set, else SQLite for local dev
 _db_name = os.getenv('DB_NAME')
-if _db_name:
+_db_url = os.getenv('DATABASE_URL')
+if _db_url:
+    import urllib.parse
+    url = urllib.parse.urlparse(_db_url)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': url.path[1:],
+            'USER': url.username or '',
+            'PASSWORD': url.password or '',
+            'HOST': url.hostname or 'localhost',
+            'PORT': url.port or 5432,
+            'OPTIONS': {'connect_timeout': 10},
+        }
+    }
+elif _db_name:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -268,12 +283,26 @@ else:
     }
 
 # Celery Configurations
-CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', _redis_url or 'redis://localhost:6379/0')
+_broker_url = os.getenv('CELERY_BROKER_URL', '').strip()
+if not _broker_url:
+    _broker_url = _redis_url or 'redis://localhost:6379/0'
+
+CELERY_BROKER_URL = _broker_url
 CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', _redis_url or 'redis://localhost:6379/0')
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Kolkata'
+CELERY_TASK_ALWAYS_EAGER = os.getenv('CELERY_TASK_ALWAYS_EAGER', 'False').lower() in ('true', '1', 'yes')
+
+if _broker_url.startswith('filesystem://'):
+    CELERY_RESULT_BACKEND = None
+    queue_dir = os.path.join(BASE_DIR, 'celery_queue')
+    os.makedirs(os.path.join(queue_dir, 'out'), exist_ok=True)
+    CELERY_BROKER_TRANSPORT_OPTIONS = {
+        'data_folder_in': os.path.join(queue_dir, 'out'),
+        'data_folder_out': os.path.join(queue_dir, 'out'),
+    }
 
 # Queue Routing
 CELERY_TASK_ROUTES = {

@@ -17,9 +17,13 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path
 from django.urls import include,path
-from tutor.views import index
+from tutor.views import index, health_live, health_ready
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/', include('tutor.urls')),
+    path('health/live', health_live, name='health_live_no_slash'),
+    path('health/live/', health_live, name='health_live'),
+    path('health/ready', health_ready, name='health_ready_no_slash'),
+    path('health/ready/', health_ready, name='health_ready'),
     path('', index, name='index'),
 ]
