@@ -17,4 +17,5 @@ pytest-django>=4.8.0
 faster-whisper>=0.10.0
 celery>=5.3.6
 redis>=5.0.1
+pywin32; sys_platform == 'win32'
 
