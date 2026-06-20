@@ -475,12 +475,13 @@ class TutorInterviewSession(models.Model):
         ]
     )
     current_state = models.CharField(max_length=50, default='Session Created')
-    created_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
     duration_seconds = models.IntegerField(default=0)
     status = models.CharField(
         max_length=20,
         default='ongoing',
+        db_index=True,
         choices=[
             ('ongoing', 'Ongoing'),
             ('completed', 'Completed'),
@@ -625,7 +626,7 @@ class StudentProfileSnapshot(models.Model):
     concept_mastery = models.JSONField(default=dict, blank=True)
     recurring_mistakes = models.JSONField(default=dict, blank=True)
     stale_concepts = models.JSONField(default=dict, blank=True)
-    generated_at = models.DateTimeField(auto_now_add=True)
+    generated_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         db_table = 'tutor_studentprofilesnapshot'
