@@ -2171,5 +2171,48 @@ def get_admin_dashboard(request):
         "evaluation_latency_seconds": evaluation_latency
     }, status=status.HTTP_200_OK)
 
+from django.http import JsonResponse
 
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def health_live(request):
+    """
+    GET /health/live/
+    Liveness probe: returns 200 OK as long as the Django process is alive.
+    """
+    return JsonResponse({"status": "ok"}, status=200)
 
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def health_ready(request):
+    """
+    GET /health/ready/
+    Readiness probe: checks database and Redis connectivity.
+    """
+    # 1. Check database
+    try:
+        from django.db import connection
+        connection.ensure_connection()
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        db_status = "healthy"
+    except Exception:
+        db_status = "unhealthy"
+
+    # 2. Check Redis
+    try:
+        from django_redis import get_redis_connection
+        redis_conn = get_redis_connection("default")
+        redis_conn.ping()
+        redis_status = "healthy"
+    except Exception:
+        redis_status = "unhealthy"
+
+    overall_healthy = (db_status == "healthy" and redis_status == "healthy")
+    status_code = 200 if overall_healthy else 503
+
+    return JsonResponse({
+        "status": "ready" if overall_healthy else "service_unavailable",
+        "database": db_status,
+        "redis": redis_status
+    }, status=status_code)
