@@ -28,6 +28,20 @@ class RegisterSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data.pop('password_confirm')
         user = User.objects.create_user(**validated_data)
+        
+        # Automatically enroll user as a student under default PlacementCell
+        from .models import PlacementCell, Student
+        cell, _ = PlacementCell.objects.get_or_create(
+            name="NeuroTutor Academy",
+            defaults={"domain": "neurotutor.ai", "is_active": True}
+        )
+        Student.objects.create(
+            user=user,
+            college=cell,
+            roll_number=f"NT-{user.id:04d}",
+            cohort_year=2026,
+            branch="CS"
+        )
         return user
 
 
