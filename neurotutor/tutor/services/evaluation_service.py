@@ -21,6 +21,7 @@ from typing import Dict, List, Tuple
 from asgiref.sync import async_to_sync
 
 from tutor.agents.base import get_groq_client, parse_json_response
+from tutor.exceptions import LLMError, LLMRateLimitError, LLMModelError, LLMResponseParsingError
 
 logger = logging.getLogger(__name__)
 
@@ -103,9 +104,31 @@ class EvaluationService:
         )
 
         # Step 2 – LLM narrative (with graceful fallback)
-        llm_data = self._get_llm_narrative(
-            transcript_text, rubric_guidelines, mentioned, missing,
-        )
+        try:
+            llm_data = self._get_llm_narrative(
+                transcript_text, rubric_guidelines, mentioned, missing,
+            )
+        except LLMError as exc:
+            logger.warning(
+                "EvaluationService LLM call failed with structured exception, falling back: %s",
+                exc,
+            )
+            llm_data = {
+                "depth_score": 0,
+                "strengths": [],
+                "weaknesses": [],
+                "recommended_topics": [],
+                "_llm_succeeded": False,
+            }
+        except Exception as exc:
+            logger.exception("EvaluationService LLM call failed with unexpected exception, falling back")
+            llm_data = {
+                "depth_score": 0,
+                "strengths": [],
+                "weaknesses": [],
+                "recommended_topics": [],
+                "_llm_succeeded": False,
+            }
 
         depth_score: int = llm_data.get("depth_score", 0)
         strengths: list = llm_data.get("strengths", [])
@@ -148,6 +171,85 @@ class EvaluationService:
 
     # ── Step 1: Deterministic concept matching ────────────────────────────
 
+    def _generate_variations(self, term: str) -> List[str]:
+        term = term.strip().lower()
+        variations = {term}
+        
+        # 1. Handle common database normal forms
+        if term == "1nf":
+            variations.update(["first normal form", "1nf", "1 nf"])
+        elif term == "2nf":
+            variations.update(["second normal form", "2nf", "2 nf"])
+        elif term == "3nf":
+            variations.update(["third normal form", "3nf", "3 nf"])
+            
+        # 2. Handle TCP-IP / TCP-UDP
+        if "tcp-ip" in term or "tcp/ip" in term:
+            variations.update(["tcp/ip", "tcp-ip", "tcp ip", "tcp", "ip"])
+        if "tcp-udp" in term:
+            variations.update(["tcp", "udp", "tcp/udp", "tcp-udp"])
+            
+        # 3. Handle OSI-Layers
+        if "osi-layers" in term or "osi" in term:
+            variations.update(["osi", "osi model", "osi layers"])
+            
+        # 4. Handle plural/singular and common suffixes
+        if term.endswith("ies") and len(term) > 3:
+            variations.add(term[:-3] + "y")
+        if term.endswith("y") and len(term) > 1:
+            variations.add(term[:-1] + "ies")
+            variations.add(term[:-1] + "ic")  # e.g., atomicity -> atomic
+            
+        if term.endswith("es") and len(term) > 2:
+            variations.add(term[:-2])
+            variations.add(term[:-1])
+        elif term.endswith("s") and not term.endswith("ss") and len(term) > 1:
+            variations.add(term[:-1])
+        else:
+            variations.add(term + "s")
+            variations.add(term + "es")
+            
+        if term.endswith("ency") and len(term) > 4:
+            variations.add(term[:-4] + "ent")
+            variations.add(term[:-4] + "ently")
+            
+        # Verb stems / adjectives
+        if term.endswith("ing") and len(term) > 3:
+            variations.add(term[:-3])
+            variations.add(term[:-3] + "e")
+        if term.endswith("ed") and len(term) > 2:
+            variations.add(term[:-2])
+            variations.add(term[:-1])
+        if term.endswith("er") and len(term) > 2:
+            variations.add(term[:-2])
+            
+        # Special cases in our dataset
+        if "statelessness" in term:
+            variations.update(["stateless", "statelessness"])
+        if "atomicity" in term:
+            variations.update(["atomic", "atomicity"])
+        if "consistency" in term:
+            variations.update(["consistent", "consistency", "consistently"])
+        if "isolation" in term:
+            variations.update(["isolate", "isolation", "isolated"])
+        if "non-clustered" in term:
+            variations.update(["non-clustered", "non clustered", "nonclustered"])
+        if "three-way" in term:
+            variations.update(["three-way", "three way", "3-way", "3 way"])
+        if "connectionless" in term:
+            variations.update(["connectionless", "connection-less"])
+        if "status-codes" in term or "status" in term:
+            variations.update(["status", "code", "codes", "status code", "status codes"])
+            
+        return sorted(list(variations), key=len, reverse=True)
+
+    def _matches_term(self, variation: str, text: str) -> bool:
+        if re.match(r'^[a-z0-9\s\-]+$', variation):
+            pattern = r'\b' + r'[\s\-]+'.join(re.escape(word) for word in variation.split()) + r'\b'
+            return bool(re.search(pattern, text, re.IGNORECASE))
+        else:
+            return variation.lower() in text.lower()
+
     def _match_concepts(
         self,
         transcript_text: str,
@@ -155,17 +257,7 @@ class EvaluationService:
     ) -> Tuple[List[str], List[str], float]:
         """
         Match expected concepts against the transcript using regex
-        word-boundary searches (case-insensitive).
-
-        ``expected_keywords`` may contain:
-        - plain strings: ``"REST"``
-        - dicts with aliases: ``{"concept": "Statelessness",
-          "aliases": ["stateless", "does not maintain state"]}``
-
-        Returns
-        -------
-        tuple[list[str], list[str], float]
-            (mentioned, missing, coverage_pct)
+        word-boundary searches (case-insensitive) with robust variations.
         """
         mentioned: List[str] = []
         missing: List[str] = []
@@ -179,15 +271,16 @@ class EvaluationService:
                 concept_name = str(kw)
                 terms = [concept_name]
 
-            found = any(
-                re.search(
-                    r"(?<!\w)" + re.escape(term) + r"(?!\w)",
-                    transcript_text,
-                    re.IGNORECASE,
-                )
-                for term in terms
-                if term  # skip empty strings
-            )
+            # Generate all variations for all aliases
+            all_terms_variations = []
+            for t in terms:
+                all_terms_variations.extend(self._generate_variations(t))
+
+            found = False
+            for var in all_terms_variations:
+                if self._matches_term(var, transcript_text):
+                    found = True
+                    break
 
             if found:
                 mentioned.append(concept_name)
@@ -251,12 +344,40 @@ class EvaluationService:
 
                 # Validate minimum expected keys
                 if "depth_score" not in parsed:
-                    raise ValueError("LLM response missing 'depth_score' key")
+                    raise LLMResponseParsingError("LLM response missing 'depth_score' key")
 
                 parsed["_llm_succeeded"] = True
                 return parsed
 
             except Exception as exc:
+                # Rotate GROQ API key dynamically
+                try:
+                    import os
+                    from django.conf import settings
+                    import tutor.agents.base as agents_base
+                    
+                    if not hasattr(self, "_original_keys") or self._original_keys is None:
+                        k0 = os.getenv("GROQ_API_KEY")
+                        k1 = os.getenv("GROQ_API_KEY_1")
+                        k2 = os.getenv("GROQ_API_KEY_2")
+                        self._original_keys = [k for k in [k0, k1, k2] if k]
+                    
+                    keys = self._original_keys
+                    if keys:
+                        curr_key = os.getenv("GROQ_API_KEY")
+                        next_idx = 0
+                        if curr_key in keys:
+                            next_idx = (keys.index(curr_key) + 1) % len(keys)
+                        next_key = keys[next_idx]
+                        
+                        os.environ["GROQ_API_KEY"] = next_key
+                        if hasattr(settings, "GROQ_API_KEY"):
+                            settings.GROQ_API_KEY = next_key
+                        agents_base._groq_client = None
+                        logger.warning(f"EvaluationService rotated GROQ_API_KEY to key index {next_idx} due to exception: {exc}")
+                except Exception as rot_err:
+                    logger.error(f"Failed to rotate GROQ API key: {rot_err}")
+
                 if attempt < max_retries:
                     backoff = 2 ** attempt  # 1 s, 2 s
                     logger.warning(
@@ -268,12 +389,18 @@ class EvaluationService:
                     )
                     time.sleep(backoff)
                 else:
-                    logger.warning(
-                        "EvaluationService LLM unavailable after %d attempts "
-                        "(%r) – falling back to keyword scoring",
+                    logger.error(
+                        "EvaluationService LLM failed after %d attempts (%r). Raising exception.",
                         max_retries + 1,
                         exc,
                     )
+                    err_msg = str(exc).lower()
+                    if "rate limit" in err_msg or "429" in err_msg or "rate_limit" in err_msg:
+                        raise LLMRateLimitError(f"LLM Rate Limit Reached: {exc}") from exc
+                    elif "model" in err_msg or "400" in err_msg or "not found" in err_msg:
+                        raise LLMModelError(f"LLM Invalid Model or Bad Request: {exc}") from exc
+                    else:
+                        raise LLMError(f"LLM API Error: {exc}") from exc
 
         # Fallback payload
         return {
