@@ -29,8 +29,8 @@ from tutor.models import (
 )
 
 User = get_user_model()
-PASS = "\033[92m✅ PASS\033[0m"
-FAIL = "\033[91m❌ FAIL\033[0m"
+PASS = "[PASS]"
+FAIL = "[FAIL]"
 
 results = {"passed": 0, "failed": 0}
 
@@ -53,7 +53,7 @@ def create_dummy_wav(path, duration=3.0):
             wav_file.writeframesraw(struct.pack("<h", value))
 
 @patch("tutor.tasks.stt_service.transcribe")
-@patch("tutor.tasks.orchestrator.evaluate_answer")
+@patch("tutor.tasks.evaluation_service.evaluate")
 def run_integration_tests(mock_eval, mock_stt):
     print(f"\n{'='*60}")
     print("  RUNNING VOICE PIPELINE INTEGRATION TESTS (TASK-008)")
@@ -70,16 +70,21 @@ def run_integration_tests(mock_eval, mock_stt):
     }
 
     # Mock Semantic Grading agent
-    mock_eval.return_value = {
-        "is_correct": True,
-        "verdict": "correct",
-        "confidence": 0.95,
-        "reasoning": "Accurate explanation of clustered index physical order.",
-        "concept_map": {
-            "prerequisites": ["indexing"],
-            "successors": []
-        }
-    }
+    from tutor.services.evaluation_service import EvaluationResult
+    mock_eval.return_value = EvaluationResult(
+        semantic_score=100,
+        concept_coverage_pct=100.0,
+        llm_depth_score=100,
+        mentioned_concepts=["clustered", "physical order"],
+        missing_concepts=[],
+        strengths=["Good description of physical layout."],
+        weaknesses=["Did not mention primary key mapping."],
+        score_explanation=["Good job"],
+        confidence=0.95,
+        recommended_topics=[],
+        evaluator_model="groq-llama-3.3",
+        latency_ms=120
+    )
 
     # Clean test tables
     User.objects.filter(email__endswith="@voicepipeline.test").delete()
@@ -174,7 +179,7 @@ def run_integration_tests(mock_eval, mock_stt):
 
         voiceval = VoiceEvaluation.objects.filter(answer=ans).first()
         check("VoiceEvaluation record created", voiceval is not None)
-        check("VoiceEvaluation metrics version is v1", voiceval.voice_metrics_version == "v1")
+        check("VoiceEvaluation metrics version is v2", voiceval.voice_metrics_version == "v2")
         check("VoiceEvaluation has transcription_confidence score", float(voiceval.transcription_confidence) == 0.94)
 
         # 6. Test Polling API Contract

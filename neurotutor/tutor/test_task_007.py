@@ -19,9 +19,9 @@ from tutor.models import (
 User = get_user_model()
 
 # helper indicators
-PASS = "\033[92m✅ PASS\033[0m"
-FAIL = "\033[91m❌ FAIL\033[0m"
-INFO = "\033[94mℹ️  INFO\033[0m"
+PASS = "[PASS]"
+FAIL = "[FAIL]"
+INFO = "[INFO]"
 
 results = {"passed": 0, "failed": 0}
 
