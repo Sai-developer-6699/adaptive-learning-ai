@@ -204,6 +204,23 @@ const Landing = () => {
               Continue Learning
             </Link>
           </div>
+
+          {/* AI Interview CTA */}
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6, delay: 0.5, ease: "easeOut" }}
+            className="mt-6 flex justify-center"
+          >
+            <Link
+              to="/interview"
+              className="group inline-flex items-center gap-3 px-6 py-3 rounded-xl border border-purple-500/25 bg-purple-500/5 hover:bg-purple-500/10 hover:border-purple-500/40 text-white/70 hover:text-white text-sm font-medium transition-all hover:-translate-y-0.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse flex-shrink-0" />
+              Try AI Interview — Practice with a live 3D interviewer
+              <span className="text-purple-400/70 group-hover:translate-x-1 transition-transform">→</span>
+            </Link>
+          </motion.div>
         </motion.div>
 
         {/* Hero visual — mock terminal/quiz card */}
