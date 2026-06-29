@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import useInterviewStore from "../stores/interviewStore";
@@ -29,10 +29,25 @@ const COMPANIES = [
 const InterviewLobby = () => {
   const navigate = useNavigate();
   const startSession = useInterviewStore((s) => s.startSession);
+  const resumeSession = useInterviewStore((s) => s.resumeSession);
 
   const [selectedType, setSelectedType] = useState(null);
   const [selectedCompany, setSelectedCompany] = useState("general");
   const [isStarting, setIsStarting] = useState(false);
+  const [hasSavedSession, setHasSavedSession] = useState(false);
+  const [savedSessionInfo, setSavedSessionInfo] = useState(null);
+
+  // Check storage on mount
+  useEffect(() => {
+    const saved = sessionStorage.getItem("neurotutor_active_session");
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        setHasSavedSession(true);
+        setSavedSessionInfo(parsed);
+      } catch (e) {}
+    }
+  }, []);
 
   const handleStart = async () => {
     if (!selectedType) return;
@@ -53,6 +68,17 @@ const InterviewLobby = () => {
     // Try starting session with real packId
     await startSession(selectedType.id, target.label, target.packId);
     navigate("/interview/room");
+  };
+
+  const handleResume = () => {
+    resumeSession();
+    navigate("/interview/room");
+  };
+
+  const handleDiscard = () => {
+    sessionStorage.removeItem("neurotutor_active_session");
+    setHasSavedSession(false);
+    setSavedSessionInfo(null);
   };
 
   return (
@@ -102,6 +128,40 @@ const InterviewLobby = () => {
             Practice with an AI interviewer that feels like the real thing. Select your session type to begin.
           </p>
         </motion.div>
+
+        {/* Session Recovery Banner */}
+        {hasSavedSession && savedSessionInfo && (
+          <motion.div
+            {...fadeUp(0.08)}
+            className="p-5 rounded-2xl border border-purple-500/20 bg-purple-500/5 backdrop-blur-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-purple-400">
+                Incomplete Session Found
+              </span>
+              <p className="text-white/80 font-medium text-sm">
+                Resume your active {savedSessionInfo.company} {savedSessionInfo.interviewType} session?
+              </p>
+              <p className="text-white/35 text-xs">
+                Question {savedSessionInfo.currentQuestionIndex + 1} of {savedSessionInfo.questions.length}
+              </p>
+            </div>
+            <div className="flex gap-2 flex-shrink-0">
+              <button
+                onClick={handleDiscard}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-white/6 text-white/40 hover:text-white/70 hover:border-white/12 transition-colors cursor-pointer"
+              >
+                Discard
+              </button>
+              <button
+                onClick={handleResume}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-black bg-purple-400 hover:bg-purple-300 transition-colors shadow-[0_0_20px_rgba(188,19,254,0.25)] cursor-pointer"
+              >
+                Resume Session
+              </button>
+            </div>
+          </motion.div>
+        )}
 
         {/* Interview type selection */}
         <motion.div {...fadeUp(0.1)} className="space-y-3">
