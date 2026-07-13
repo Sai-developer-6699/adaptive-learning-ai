@@ -40,6 +40,7 @@ ALLOWED_HOSTS = [h.strip() for h in _allowed.split(',') if h.strip()] if _allowe
 
 # Application definition
 INSTALLED_APPS = [
+    'daphne',  # Must be first for ASGI runserver
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -51,6 +52,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'corsheaders',  # Add this for React
+    'channels',     # Channels integration
     
     # Django Postgres integration
     'django.contrib.postgres',
@@ -59,6 +61,9 @@ INSTALLED_APPS = [
     'tutor',
     'rest_framework_simplejwt.token_blacklist',  # For logout functionality
 ]
+
+ASGI_APPLICATION = 'neurotutor.asgi.application'
+
 
 MIDDLEWARE = [
   'django.middleware.security.SecurityMiddleware',
