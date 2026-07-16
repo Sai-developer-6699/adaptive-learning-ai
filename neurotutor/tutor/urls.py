@@ -19,6 +19,7 @@ from .views import (
     get_dashboard_summary, get_student_recommendations,
     get_student_timeline, get_cohort_recommendations,
     get_admin_dashboard,
+    get_company_packs,
 )
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
@@ -70,6 +71,7 @@ urlpatterns = [
     path('course/material/',         get_course_material, name='course_material'),
 
     # ── Voice Interview Pipeline (v1 API Spec) ──────────────────────────────────
+    path('v1/interview/packs/',                      get_company_packs,          name='v1_interview_packs'),
     path('v1/interview/session/create/',             create_interview_session,   name='v1_create_session'),
     path('v1/interview/session/<int:session_id>/submit-audio/', submit_audio, name='v1_submit_audio'),
     path('v1/interview/session/<int:session_id>/status/',       get_session_status,      name='v1_session_status'),
