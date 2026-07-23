@@ -1396,7 +1396,10 @@ def submit_audio(request, session_id):
     os.makedirs(temp_dir, exist_ok=True)
     
     unique_suffix = uuid.uuid4().hex
-    temp_filename = f"student_{session.id}_q_{question.id}_{unique_suffix}.wav"
+    _, ext = os.path.splitext(audio_file.name)
+    if not ext:
+        ext = ".wav"  # fallback
+    temp_filename = f"student_{session.id}_q_{question.id}_{unique_suffix}{ext}"
     temp_path = os.path.join(temp_dir, temp_filename)
 
     with open(temp_path, "wb+") as destination:
@@ -1545,15 +1548,26 @@ def get_session_next_question(request, session_id):
     output_filename = f"session_{session.id}_question_{next_question.id}.wav"
     audio_path = os.path.join(settings.MEDIA_ROOT, "questions", output_filename)
 
-    # Ensure TTS audio is pre-synthesized
+    # Ensure TTS audio is pre-synthesized only if Piper is available on backend
     from tutor.services.tts_service import tts_service
-    if not os.path.exists(audio_path):
-        tts_service.generate_speech(next_question.question_text, audio_path)
+    is_piper_active = tts_service.is_piper_available()
+    
+    if is_piper_active:
+        if not os.path.exists(audio_path):
+            tts_service.generate_speech(next_question.question_text, audio_path)
+        audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
+    else:
+        # Fallback to browser Speech Synthesis (frontend detects null audio_url)
+        audio_url = None
+
+    from tutor.services.timeline_planner import timeline_planner
+    behavior_timeline = timeline_planner.generate_timeline(next_question.question_text)
 
     return Response({
         "question_id": next_question.id,
         "question_text": next_question.question_text,
-        "audio_url": f"{settings.MEDIA_URL}questions/{output_filename}"
+        "audio_url": audio_url,
+        "behavior_timeline": behavior_timeline
     }, status=status.HTTP_200_OK)
 
 
@@ -1611,16 +1625,40 @@ def get_session_report(request, session_id):
         mentioned.extend(se.matching_concepts)
         missing.extend(se.missing_concepts)
 
+    # Build details breakdown list for frontend accordion
+    details = []
+    for ans in answers:
+        sem = ans.semantic_evaluations.first()
+        voice = ans.voice_evaluations.first()
+        
+        details.append({
+            "question_text": ans.question.question_text if ans.question else "General Question",
+            "transcript_text": ans.transcript_text,
+            "semantic_score": float(sem.score) if sem else 0.0,
+            "pace_wpm": voice.pace_wpm if voice else 0,
+            "filler_words_count": voice.filler_words_count if voice else 0,
+            "strengths": sem.strengths if sem else "",
+            "weaknesses": sem.weaknesses if sem else ""
+        })
+
     return Response({
+        # Original keys
         "semantic_score": int(avg_sem * 10),
         "voice_score": int(avg_voice) if avg_voice is not None else None,
         "readiness_score": int(readiness),
+        
+        # Frontend expected keys (aligns with Gauge metrics)
+        "readiness_index": int(readiness),
+        "average_semantic_score": float(avg_sem),
+        "average_voice_score": int(avg_voice) if avg_voice is not None else None,
+        
         "mentioned_concepts": list(set(mentioned)),
         "missing_concepts": list(set(missing)),
         "strengths": strengths[:3],
         "weaknesses": weaknesses[:3],
         "confidence": round(sum([float(se.confidence) for se in semevals]) / semevals.count(), 2) if semevals.exists() else 0.90,
-        "recommended_topics": [session.company_pack.company_name]
+        "recommended_topics": [session.company_pack.company_name],
+        "details": details
     }, status=status.HTTP_200_OK)
 
 
@@ -2216,3 +2254,30 @@ def health_ready(request):
         "database": db_status,
         "redis": redis_status
     }, status=status_code)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_company_packs(request):
+    """
+    GET /api/v1/interview/packs/
+    """
+    user = request.user
+    try:
+        student = Student.objects.get(user=user)
+    except Student.DoesNotExist:
+        return Response(
+            {"success": False, "error": {"code": "NOT_A_STUDENT", "message": "Only students can view company packs."}},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    packs = CompanyPack.objects.filter(college=student.college)
+    data = []
+    for p in packs:
+        data.append({
+            "id": p.id,
+            "company_name": p.company_name,
+            "description": p.description,
+            "refresh_date": p.refresh_date.isoformat() if p.refresh_date else None
+        })
+    return Response(data, status=status.HTTP_200_OK)

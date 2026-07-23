@@ -14,6 +14,8 @@ from tutor.services.tts_service import tts_service
 from tutor.services.evaluation_service import evaluation_service
 from tutor.services.pri_service import pri_service
 from tutor.services.memory_service import memory_service
+from tutor.services.depth_scorer import depth_scorer
+from tutor.services.followup_generator import followup_generator
 
 logger = logging.getLogger(__name__)
 
@@ -154,9 +156,27 @@ def process_evaluation_task(self, session_id, question_id, audio_file_path, dura
         except Exception as e_mem:
             logger.error(f"Failed to update student profile: {e_mem}")
             
+        # ── Step 6.5: Depth Scoring for conversational routing ─────────────
+        logger.info("Step 6.5: Running depth analysis on transcript...")
+        try:
+            depth_result = depth_scorer.score(
+                transcript=transcript_text,
+                expected_keywords=list(question.expected_keywords or []),
+            )
+            logger.info(
+                "Depth analysis: score=%d, should_probe=%s, reason=%s, keywords=%s",
+                depth_result.depth_score,
+                depth_result.should_probe,
+                depth_result.probe_reason,
+                depth_result.detected_keywords,
+            )
+        except Exception as e_depth:
+            logger.warning(f"Depth scoring failed (non-critical): {e_depth}")
+            depth_result = None
+
         # ── Step 7: Trigger Task B ────────────────────────────────────────
         logger.info("Triggering Task B (process_next_question_task)...")
-        process_next_question_task.delay(session_id, job_id, answer.id)
+        process_next_question_task.delay(session_id, job_id, answer.id, depth_result)
         
     except Exception as exc:
         logger.exception(f"Error in process_evaluation_task: {exc}")
@@ -173,12 +193,16 @@ def process_evaluation_task(self, session_id, question_id, audio_file_path, dura
         raise self.retry(exc=exc)
 
 @shared_task(queue='tts_queue')
-def process_next_question_task(session_id, job_id, answer_id):
+def process_next_question_task(session_id, job_id, answer_id, depth_result=None):
     """
-    Task B: Select next question and generate TTS audio.
-    
-    Unchanged from TASK-008 — deterministic question selection
-    and Piper TTS synthesis.
+    Task B: Select next question, generate conversational response.
+
+    Now enhanced with:
+      - Depth-aware probing: if depth_result.should_probe, the same question
+        is returned with a targeted follow-up probe (response_type='probe').
+      - Groq follow-up generator: produces natural acknowledgment + question.
+      - Enriched result payload: {acknowledgment, question_text, response_type,
+        next_question_id, depth_score, audio_url}
     """
     logger.info(f"Running Task B: process_next_question_task for session {session_id}")
     
@@ -190,30 +214,88 @@ def process_next_question_task(session_id, job_id, answer_id):
         logger.info("Step 1: Selecting next question...")
         company_pack = session.company_pack
         all_questions = TutorQuestion.objects.filter(company_pack=company_pack).order_by('id')
-        
-        answered_question_ids = Answer.objects.filter(session=session).values_list('question_id', flat=True)
-        
+        answered_question_ids = list(
+            Answer.objects.filter(session=session).values_list('question_id', flat=True)
+        )
+
+        # Get the current answered question (the one just submitted)
+        current_answer = Answer.objects.get(id=answer_id)
+        current_question = current_answer.question
+
+        # Determine probe count for the current question
+        current_q_answers = Answer.objects.filter(
+            session=session, question=current_question
+        ).count()
+        MAX_PROBES = 2  # max re-probes per question before forcing progression
+
+        # If depth scoring says probe AND we haven't exceeded the probe limit,
+        # stay on the current question and return a probe follow-up
+        force_probe = (
+            depth_result is not None
+            and depth_result.should_probe
+            and current_q_answers <= MAX_PROBES
+        )
+
         next_question = None
-        for q in all_questions:
-            if q.id not in answered_question_ids:
-                next_question = q
-                break
+        if not force_probe:
+            for q in all_questions:
+                if q.id not in answered_question_ids:
+                    next_question = q
+                    break
                 
         # 2. Transition State Machine
-        if next_question:
-            logger.info(f"Selected next question ID {next_question.id}. Synthesizing TTS...")
+        if force_probe or next_question:
+            target_question = current_question if force_probe else next_question
+            logger.info(
+                f"{'Probing current' if force_probe else 'Advancing to next'} question ID {target_question.id}."
+            )
             session.current_state = "Listening"
             session.status = "ongoing"
             session.save()
-            
-            # 3. Generate TTS audio (Piper TTS)
+
+            # 3. Generate Conversational Response (acknowledgment + question)
+            logger.info("Step 3: Generating conversational response via Groq...")
+            conv_response = None
+            try:
+                # For probes, next_question_text is the same question or a probe variant
+                # For progression, it's the next real question
+                next_q_text = target_question.question_text
+
+                conv_response = followup_generator.generate(
+                    transcript=current_answer.transcript_text or "",
+                    depth_result=depth_result,
+                    next_question_text=next_q_text,
+                    detected_keywords=(depth_result.detected_keywords if depth_result else []),
+                )
+                logger.info(
+                    "Conversational response generated: type=%s, ack=%s",
+                    conv_response["response_type"],
+                    conv_response["acknowledgment"][:60],
+                )
+            except Exception as e_conv:
+                logger.warning(f"Conversational response generation failed: {e_conv}")
+                conv_response = {
+                    "acknowledgment": "Let me ask you the next question.",
+                    "question_text": target_question.question_text,
+                    "response_type": "probe" if force_probe else "next",
+                }
+
+            # 4. Generate TTS audio only if Piper is available
             output_dir = os.path.join(settings.MEDIA_ROOT, "questions")
-            output_filename = f"session_{session.id}_question_{next_question.id}.wav"
+            os.makedirs(output_dir, exist_ok=True)
+            output_filename = f"session_{session.id}_question_{target_question.id}_conv.wav"
             output_path = os.path.join(output_dir, output_filename)
-            
-            tts_service.generate_speech(next_question.question_text, output_path)
-            
-            # 4. Update Async Job completed
+
+            is_piper_active = tts_service.is_piper_available()
+            if is_piper_active:
+                # TTS for the full conversational turn (ack + question combined)
+                full_text = f"{conv_response['acknowledgment']} {conv_response['question_text']}"
+                tts_service.generate_speech(full_text, output_path)
+                audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
+            else:
+                audio_url = None
+
+            # 5. Update Async Job completed
             job.status = 'completed'
             job.completed_at = timezone.now()
             if job.started_at:
@@ -221,8 +303,16 @@ def process_next_question_task(session_id, job_id, answer_id):
             job.progress = 100
             job.result_payload = {
                 "evaluation_id": answer_id,
-                "next_question_id": next_question.id,
-                "audio_url": f"{settings.MEDIA_URL}questions/{output_filename}"
+                # Conversational context for frontend two-phase playback
+                "acknowledgment":  conv_response["acknowledgment"],
+                "question_text":   conv_response["question_text"],
+                "response_type":   conv_response["response_type"],  # "probe" | "next"
+                "probe_count":     current_q_answers,
+                "depth_score":     depth_result.depth_score if depth_result else None,
+                # Question routing
+                "next_question_id":  target_question.id,
+                "is_probe":          force_probe,
+                "audio_url":         audio_url,
             }
             job.save()
         else:
@@ -267,9 +357,14 @@ def process_next_question_task(session_id, job_id, answer_id):
                 job.duration_ms = int((job.completed_at - job.started_at).total_seconds() * 1000)
             job.progress = 100
             job.result_payload = {
-                "evaluation_id": answer_id,
+                "evaluation_id":  answer_id,
+                "acknowledgment": "Thank you for your time. You've completed all the questions. That was an excellent session.",
+                "question_text":  None,
+                "response_type":  "complete",
+                "depth_score":    depth_result.depth_score if depth_result else None,
                 "next_question_id": None,
-                "audio_url": None
+                "is_probe":       False,
+                "audio_url":      None,
             }
             job.save()
             
