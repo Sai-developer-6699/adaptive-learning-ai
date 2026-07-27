@@ -11,6 +11,7 @@ const ReviewMode = () => {
   const [showAnswer, setShowAnswer] = useState(false);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
     fetchData();
@@ -18,15 +19,25 @@ const ReviewMode = () => {
 
   const fetchData = async () => {
     setLoading(true);
+    setError(null);
     try {
       const [queueRes, statsRes] = await Promise.all([
-        questionAPI.getManualReviews(), // Use the new API endpoint
+        questionAPI.getReviewQueue(), // Use the spaced repetition review queue
         questionAPI.getReviewStats(),
       ]);
-      setReviewQueue(queueRes.data.queue || []); // Updated to use the correct field
+      const rawQuestions = queueRes?.data?.questions ?? queueRes?.data?.queue ?? [];
+      const normalizedQuestions = rawQuestions.map(q => ({
+        id: q.id,
+        text: q.text ?? q.question ?? q.question_text ?? "",
+        correct_answer: q.correct_answer ?? q.answer ?? "",
+        concept: q.concept ?? q.subject ?? "",
+        bloom_level: q.bloom_level ?? q.difficulty ?? "remember"
+      }));
+      setReviewQueue(normalizedQuestions);
       setStats(statsRes.data);
-    } catch (error) {
-      console.error("Failed to fetch review data:", error);
+    } catch (err) {
+      console.error("Failed to fetch review data:", err);
+      setError("Failed to load review questions. Please check your connection and try again.");
       setReviewQueue([]); // Ensure it's always an array
     } finally {
       setLoading(false);
@@ -57,6 +68,31 @@ const ReviewMode = () => {
     return (
       <div className="flex items-center justify-center h-screen bg-black">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="container mx-auto p-6 h-screen flex items-center justify-center">
+        <div className="glass p-12 rounded-xl text-center border border-red-500/20 max-w-lg">
+          <p className="text-8xl mb-6">⚠️</p>
+          <h2 className="text-3xl font-heading mb-4 text-red-400">
+            Failed to load reviews
+          </h2>
+          <p className="text-gray-400 mb-8 text-lg">
+            {error}
+          </p>
+          <button
+            onClick={() => {
+              setError(null);
+              fetchData();
+            }}
+            className="bg-red-500/20 border border-red-500/40 text-red-400 font-bold py-3 px-8 rounded-xl hover:bg-red-500/30 transition-colors"
+          >
+            Try Again
+          </button>
+        </div>
       </div>
     );
   }

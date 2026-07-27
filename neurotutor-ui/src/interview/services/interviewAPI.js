@@ -39,8 +39,22 @@ export const interviewAPI = {
   // Submit recorded audio response
   // POST /api/v1/interview/session/{id}/submit-audio/
   submitAudio: (sessionId, questionId, audioBlob, durationSeconds) => {
+    // Detect correct extension based on MIME type to avoid backend decoder confusion
+    let ext = "webm";
+    if (audioBlob.type) {
+      const mime = audioBlob.type.split(";")[0];
+      const parts = mime.split("/");
+      if (parts.length > 1) {
+        ext = parts[1];
+      }
+    }
+    // Normalize common audio formats
+    if (ext === "x-m4a" || ext === "mp4") ext = "m4a";
+    else if (ext === "ogg") ext = "ogg";
+    else if (ext === "wav" || ext === "wave") ext = "wav";
+
     const formData = new FormData();
-    formData.append("audio_file", audioBlob, "response.wav");
+    formData.append("audio_file", audioBlob, `response.${ext}`);
     formData.append("question_id", questionId);
     formData.append("duration_seconds", durationSeconds.toFixed(2));
 
@@ -61,5 +75,11 @@ export const interviewAPI = {
   // GET /api/v1/interview/session/{id}/report/
   getSessionReport: (sessionId) => {
     return api.get(`/v1/interview/session/${sessionId}/report/`);
+  },
+
+  // Fetch individual question evaluation details
+  // GET /api/v1/interview/session/{id}/question/{qid}/evaluation/
+  getQuestionEvaluation: (sessionId, qid) => {
+    return api.get(`/v1/interview/session/${sessionId}/question/${qid}/evaluation/`);
   },
 };
