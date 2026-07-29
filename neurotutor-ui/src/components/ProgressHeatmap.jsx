@@ -52,7 +52,12 @@ const ProgressHeatmap = ({ refreshKey = 0 }) => {
     for (let w = 0; w < 53; w++) {
       const week = [];
       for (let d = 0; d < 7; d++) {
-        const dateStr = current.toISOString().split("T")[0];
+        // Timezone-safe local date formatting
+        const year = current.getFullYear();
+        const month = String(current.getMonth() + 1).padStart(2, "0");
+        const day = String(current.getDate()).padStart(2, "0");
+        const dateStr = `${year}-${month}-${day}`;
+        
         const isFuture = current > today;
         week.push({
           date: dateStr,

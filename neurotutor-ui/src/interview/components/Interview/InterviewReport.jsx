@@ -200,6 +200,42 @@ const InterviewReport = () => {
           </Card>
         </div>
 
+        {/* Personalized Practice Paths (Closed Loop Learning) */}
+        <div className="space-y-4">
+          <h3 className="text-white/30 text-xs font-bold uppercase tracking-widest px-1">
+            🚀 Personalized Study Paths (NeuroTutor Recommendations)
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(report.missing_concepts && report.missing_concepts.length > 0
+              ? report.missing_concepts.slice(0, 2)
+              : ["React Reconciliation", "System Design Scalability"]
+            ).map((concept, i) => (
+              <Card key={i} delay={0.28 + i * 0.05}>
+                <div className="flex flex-col h-full justify-between gap-4">
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                      Recommended Practice
+                    </span>
+                    <h4 className="text-white font-bold text-base">{concept}</h4>
+                    <p className="text-white/45 text-xs leading-relaxed">
+                      Identified as a weak concept in your responses. Strengthen this concept on NeuroTutor to boost your Placement Readiness Index (PRI).
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      resetSession();
+                      navigate("/learn");
+                    }}
+                    className="w-full py-2.5 rounded-xl text-xs font-bold text-center border border-cyan-400/20 bg-cyan-400/5 text-cyan-400 hover:bg-cyan-400/10 transition-all cursor-pointer"
+                  >
+                    Start Practice Module →
+                  </button>
+                </div>
+              </Card>
+            ))}
+          </div>
+        </div>
+
         {/* Question-by-Question Breakdown */}
         <div className="space-y-4">
           <h3 className="text-white/30 text-xs font-bold uppercase tracking-widest px-1">
