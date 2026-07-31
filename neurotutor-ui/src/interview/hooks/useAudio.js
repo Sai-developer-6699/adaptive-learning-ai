@@ -6,14 +6,16 @@ let activeAudioSource = null;
 let activeUtterance = null;
 
 const useAudio = () => {
+  const voiceState = useInterviewStore((s) => s.voiceState);
+  const setAudioLevel = useInterviewStore((s) => s.setAudioLevel);
+
   const audioContextRef = useRef(null);
   const analyserRef = useRef(null);
   const animFrameRef = useRef(null);
   const mockOscRef = useRef(0);
   const textUpdateIntervalRef = useRef(null);
 
-  const voiceState = useInterviewStore((s) => s.voiceState);
-  const setAudioLevel = useInterviewStore((s) => s.setAudioLevel);
+  const speechCancelledRef = useRef(false);
 
   // ── Initialise AudioContext ─────────────────────────────────────────────
   const initAudio = useCallback(() => {
@@ -27,6 +29,8 @@ const useAudio = () => {
 
   // ── Stop all active speech & audio ──────────────────────────────────────
   const stopAllAudio = useCallback(() => {
+    speechCancelledRef.current = true;
+    
     // 1. Cancel speech synthesis
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
@@ -35,7 +39,8 @@ const useAudio = () => {
       activeUtterance = null;
     }
     if (textUpdateIntervalRef.current) {
-      clearInterval(textUpdateIntervalRef.current);
+      clearTimeout(textUpdateIntervalRef.current);
+      textUpdateIntervalRef.current = null;
     }
 
     // 2. Stop audio buffer source
@@ -50,9 +55,18 @@ const useAudio = () => {
   // ── Play back via browser TTS (Speech Synthesis) ─────────────────────────
   const playSpeechSynthesis = useCallback((text, onEnd) => {
     stopAllAudio();
+    speechCancelledRef.current = false;
+
     if (!window.speechSynthesis) {
+      console.warn("[useAudio] ⚠️ SpeechSynthesis is not supported in this browser.");
       if (onEnd) onEnd();
       return;
+    }
+
+    // Force-resume SpeechSynthesis queue if it is currently paused
+    if (window.speechSynthesis.paused) {
+      console.log("[useAudio] 🔊 SpeechSynthesis was paused. Resuming queue.");
+      window.speechSynthesis.resume();
     }
 
     // Start audio context if suspended
@@ -60,54 +74,101 @@ const useAudio = () => {
       audioContextRef.current.resume();
     }
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    activeUtterance = utterance;
+    // Split paragraphs into sentences for natural phrasing and pauses
+    const sentences = text.split(/(?<=[.?!])\s+/).filter(Boolean);
+    let currentIndex = 0;
 
-    // Try to get a high-quality English voice
-    const voices = window.speechSynthesis.getVoices();
-    const defaultVoice = voices.find(
-      (v) =>
-        v.name.includes("Google US English") ||
-        v.name.includes("Natural") ||
-        v.lang.startsWith("en-US")
-    );
-    if (defaultVoice) {
-      utterance.voice = defaultVoice;
-    }
-    utterance.rate = 1.05; // Slightly faster, feels natural
+    const playNextSentence = () => {
+      if (speechCancelledRef.current) return;
 
-    // Update audio level based on word boundaries to match mouth animation
-    utterance.onboundary = (e) => {
-      if (e.name === "word") {
-        // High amplitude on new words
-        setAudioLevel(0.5 + Math.random() * 0.45);
-        setTimeout(() => setAudioLevel(0.1 + Math.random() * 0.15), 180);
-      }
-    };
-
-    utterance.onend = () => {
-      setAudioLevel(0);
-      if (onEnd) onEnd();
-    };
-
-    utterance.onerror = (err) => {
-      if (err.error === "interrupted") return;
-      console.warn("SpeechSynthesis status:", err.error || err);
-      setAudioLevel(0);
-      if (onEnd) onEnd();
-    };
-
-    // Backup timer in case onend doesn't trigger
-    const durationEstimate = (text.split(" ").length * 400) + 1200; // ms
-    textUpdateIntervalRef.current = setTimeout(() => {
-      if (activeUtterance === utterance) {
+      if (currentIndex >= sentences.length) {
+        console.log("[useAudio] 🔊 Full SpeechSynthesis sequence completed.");
         setAudioLevel(0);
-        window.speechSynthesis.cancel();
         if (onEnd) onEnd();
+        return;
       }
-    }, durationEstimate);
 
-    window.speechSynthesis.speak(utterance);
+      const sentenceText = sentences[currentIndex];
+      const utterance = new SpeechSynthesisUtterance(sentenceText);
+      activeUtterance = utterance;
+
+      // Select high-quality natural or Google neural voices if available
+      const voices = window.speechSynthesis.getVoices();
+      const preferredVoice =
+        voices.find((v) => v.name.includes("Online (Natural)")) ||
+        voices.find((v) => v.name.includes("Natural")) ||
+        voices.find((v) => v.name.includes("Google US English")) ||
+        voices.find((v) => v.name.includes("Neural")) ||
+        voices.find((v) => v.lang.startsWith("en-US")) ||
+        voices[0];
+
+      if (preferredVoice) {
+        utterance.voice = preferredVoice;
+        console.log(`[useAudio] 🔊 Sentence ${currentIndex + 1}/${sentences.length} using voice: ${preferredVoice.name}`);
+      }
+
+      // Natural conversational pacing parameters
+      utterance.rate = 0.98; // slightly relaxed rate to sound thoughtful
+      utterance.pitch = 1.0;
+
+      // Update mouth animation based on word boundaries
+      utterance.onboundary = (e) => {
+        if (speechCancelledRef.current) return;
+        if (e.name === "word") {
+          // Speak level simulation
+          setAudioLevel(0.45 + Math.random() * 0.45);
+          setTimeout(() => {
+            if (!speechCancelledRef.current) setAudioLevel(0.08 + Math.random() * 0.12);
+          }, 150);
+        }
+      };
+
+      utterance.onend = () => {
+        if (speechCancelledRef.current) return;
+        
+        // Decay mouth movement during pauses
+        setAudioLevel(0);
+        currentIndex++;
+
+        // Calculate conversational pause duration based on punctuation
+        let pauseMs = 500; // default pause between statements
+        if (sentenceText.endsWith("?")) {
+          pauseMs = 900; // longer pause after a question to let it sink in
+        } else if (sentenceText.endsWith("!")) {
+          pauseMs = 700;
+        }
+
+        // Wait before starting the next sentence
+        textUpdateIntervalRef.current = setTimeout(playNextSentence, pauseMs);
+      };
+
+      utterance.onerror = (err) => {
+        if (err.error === "interrupted" || speechCancelledRef.current) return;
+        console.warn("[useAudio] 🔊 SpeechSynthesis sentence error:", err.error || err);
+        setAudioLevel(0);
+        currentIndex++;
+        textUpdateIntervalRef.current = setTimeout(playNextSentence, 250);
+      };
+
+      // Set a backup timer for this specific sentence to avoid getting hung
+      const sentenceWords = sentenceText.split(" ").length;
+      const durationEstimate = (sentenceWords * 900) + 4000;
+      
+      textUpdateIntervalRef.current = setTimeout(() => {
+        if (activeUtterance === utterance && !speechCancelledRef.current) {
+          console.warn("[useAudio] ⚠️ Sentence timeout triggered. Force skipping to next sentence.");
+          window.speechSynthesis.cancel();
+          setAudioLevel(0);
+          currentIndex++;
+          playNextSentence();
+        }
+      }, durationEstimate);
+
+      window.speechSynthesis.speak(utterance);
+    };
+
+    // Kick off the sentence sequence
+    playNextSentence();
   }, [stopAllAudio, setAudioLevel]);
 
   // ── Play back WAV file from API url ─────────────────────────────────────

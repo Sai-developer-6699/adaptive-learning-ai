@@ -17,13 +17,13 @@ const fadeUp = (delay = 0) => ({
   transition: { duration: 0.5, delay, ease: "easeOut" },
 });
 
-const COMPANIES = [
-  { id: "google", label: "Google", color: "#4285F4" },
-  { id: "microsoft", label: "Microsoft", color: "#00a4ef" },
-  { id: "amazon", label: "Amazon", color: "#ff9900" },
-  { id: "meta", label: "Meta", color: "#0866FF" },
-  { id: "startup", label: "Startup", color: "#00f3ff" },
-  { id: "general", label: "General", color: "#bc13fe" },
+import { interviewAPI } from "../services/interviewAPI";
+
+const STATIC_COMPANIES = [
+  { id: 4, company_key: "general", label: "General", color: "#bc13fe" },
+  { id: 1, company_key: "google", label: "Google", color: "#4285F4" },
+  { id: 2, company_key: "microsoft", label: "Microsoft", color: "#00a4ef" },
+  { id: 3, company_key: "amazon", label: "Amazon", color: "#ff9900" },
 ];
 
 const InterviewLobby = () => {
@@ -32,10 +32,42 @@ const InterviewLobby = () => {
   const resumeSession = useInterviewStore((s) => s.resumeSession);
 
   const [selectedType, setSelectedType] = useState(null);
-  const [selectedCompany, setSelectedCompany] = useState("general");
+  const [companiesList, setCompaniesList] = useState(STATIC_COMPANIES);
+  const [selectedCompanyId, setSelectedCompanyId] = useState(4); // Default to General
   const [isStarting, setIsStarting] = useState(false);
   const [hasSavedSession, setHasSavedSession] = useState(false);
   const [savedSessionInfo, setSavedSessionInfo] = useState(null);
+
+  // Load actual DB company packs on mount
+  useEffect(() => {
+    const fetchPacks = async () => {
+      try {
+        const packs = await interviewAPI.getCompanyPacks();
+        if (packs && packs.length > 0) {
+          const colorMap = {
+            Google: "#4285F4",
+            Microsoft: "#00a4ef",
+            Amazon: "#ff9900",
+            General: "#bc13fe",
+          };
+          const mapped = packs.map((p) => ({
+            id: p.id,
+            company_key: p.company_name.toLowerCase(),
+            label: p.company_name,
+            color: colorMap[p.company_name] || "#ffffff",
+          }));
+          setCompaniesList(mapped);
+          
+          // Default selection to General or the first item
+          const generalPack = mapped.find((p) => p.company_key === "general");
+          setSelectedCompanyId(generalPack ? generalPack.id : mapped[0].id);
+        }
+      } catch (err) {
+        console.warn("Failed to load backend company packs, using static fallback.", err);
+      }
+    };
+    fetchPacks();
+  }, []);
 
   // Check storage on mount
   useEffect(() => {
@@ -49,28 +81,70 @@ const InterviewLobby = () => {
     }
   }, []);
 
+  // Preload recruiter avatar GLB asset in the background to warm cache
+  useEffect(() => {
+    const preloadAvatar = async () => {
+      try {
+        const cache = await caches.open("neurotutor-avatar-cache");
+        const match = await cache.match("/digital-human/avatars/interviewer.glb");
+        if (!match) {
+          await cache.add("/digital-human/avatars/interviewer.glb");
+          console.log("✓ AI Recruiter avatar preloaded in background cache successfully.");
+        } else {
+          console.log("✓ AI Recruiter avatar already warm in cache.");
+        }
+      } catch (e) {
+        console.warn("Avatar preloading skipped or unavailable:", e);
+      }
+    };
+    preloadAvatar();
+  }, []);
+
+  const unlockAudioContext = () => {
+    try {
+      // 1. Create a dummy AudioContext on user gesture to unlock Web Audio API
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        const dummyCtx = new AudioContextClass();
+        if (dummyCtx.state === "suspended") {
+          dummyCtx.resume();
+        }
+        console.log("[Lobby] 🔊 Web Audio API unlocked on user gesture.");
+      }
+
+      // 2. Play a silent/brief dummy utterance on user gesture to unlock SpeechSynthesis
+      if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+        const silentUtterance = new SpeechSynthesisUtterance(" ");
+        silentUtterance.volume = 0;
+        window.speechSynthesis.speak(silentUtterance);
+        console.log("[Lobby] 🔊 SpeechSynthesis unlocked on user gesture.");
+      }
+    } catch (e) {
+      console.warn("[Lobby] Failed to pre-unlock audio components:", e);
+    }
+  };
+
   const handleStart = async () => {
     if (!selectedType) return;
     setIsStarting(true);
 
+    // Pre-unlock audio capabilities on this direct user gesture
+    unlockAudioContext();
+
     // Small delay for the animation to play
     await new Promise((r) => setTimeout(r, 600));
 
-    const companyMap = {
-      google: { label: "Google", packId: 1 },
-      microsoft: { label: "Microsoft", packId: 2 },
-      amazon: { label: "Amazon", packId: 3 },
-      general: { label: "General", packId: 4 }
-    };
-
-    const target = companyMap[selectedCompany] || { label: "General", packId: 4 };
+    const selectedPack = companiesList.find((c) => c.id === selectedCompanyId) || companiesList[0];
 
     // Try starting session with real packId
-    await startSession(selectedType.id, target.label, target.packId);
+    await startSession(selectedType.id, selectedPack.label, selectedPack.id);
     navigate("/interview/room");
   };
 
   const handleResume = () => {
+    // Pre-unlock audio capabilities on this direct user gesture
+    unlockAudioContext();
     resumeSession();
     navigate("/interview/room");
   };
@@ -251,17 +325,17 @@ const InterviewLobby = () => {
             Company / Focus Area
           </p>
           <div className="flex flex-wrap gap-2">
-            {COMPANIES.map((c) => (
+            {companiesList.map((c) => (
               <button
                 key={c.id}
-                onClick={() => setSelectedCompany(c.id)}
+                onClick={() => setSelectedCompanyId(c.id)}
                 className={`px-4 py-2 rounded-xl text-sm font-medium transition-all border ${
-                  selectedCompany === c.id
+                  selectedCompanyId === c.id
                     ? "border-white/20 text-white"
                     : "border-white/6 text-white/35 hover:text-white/60 hover:border-white/12"
                 }`}
                 style={
-                  selectedCompany === c.id
+                  selectedCompanyId === c.id
                     ? { background: `${c.color}15`, borderColor: `${c.color}40`, color: c.color }
                     : {}
                 }
