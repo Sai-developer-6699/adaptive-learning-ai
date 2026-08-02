@@ -27,6 +27,16 @@ It is architected for real-world scale: async Django views (ADRF), JWT authentic
 
 ---
 
+## 📸 Visual Showcase
+
+### Student Analytics & Mastery Dashboard
+![NeuroTutor Student Dashboard](./docs/neurotutor_dashboard.png)
+
+### Real-Time 3D Digital Human Interviewer
+![Digital Human Interviewer](./docs/digital_human_interviewer.png)
+
+---
+
 ## ✨ Key Features
 
 | # | Feature | What it does |
