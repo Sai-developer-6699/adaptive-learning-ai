@@ -36,25 +36,71 @@ const InterviewControls = () => {
   const voiceState = useInterviewStore((s) => s.voiceState);
   const endInterview = useInterviewStore((s) => s.endInterview);
   const isInterviewEnded = useInterviewStore((s) => s.isInterviewEnded);
+  const isHandsFree = useInterviewStore((s) => s.isHandsFree);
+  const toggleHandsFree = useInterviewStore((s) => s.toggleHandsFree);
 
   const { startListening, stopListening } = useInterviewFlow();
   const navigate = useNavigate();
 
-  const [isHolding, setIsHolding] = useState(false);
+  const pressStartTimeRef = React.useRef(0);
+  const isHoldingRef = React.useRef(false);
+  const [isToggleMode, setIsToggleMode] = useState(false);
 
-  const canSpeak = voiceState === "idle" && !isMuted && !isInterviewEnded;
+  const canSpeak = (voiceState === "idle" || voiceState === "speaking") && !isMuted && !isInterviewEnded;
   const isListening = voiceState === "listening";
 
-  const handleMicDown = () => {
+  const handleMicDown = (e) => {
+    if (e) {
+      if (e.cancelable) e.preventDefault();
+    }
+    if (isHandsFree) return; // mic trigger disabled in hands-free mode
+    if (!canSpeak && !isListening) return;
+
+    // If already listening (from a toggle tap), click again to stop
+    if (isListening && isToggleMode) {
+      setIsToggleMode(false);
+      stopListening();
+      return;
+    }
+
     if (!canSpeak) return;
-    setIsHolding(true);
+
+    pressStartTimeRef.current = Date.now();
+    isHoldingRef.current = true;
+    setIsToggleMode(false);
     startListening();
   };
 
-  const handleMicUp = () => {
+  const handleMicUp = (e) => {
+    if (e) {
+      if (e.cancelable) e.preventDefault();
+    }
+    if (isHandsFree) return;
     if (!isListening) return;
-    setIsHolding(false);
-    stopListening();
+
+    const pressDuration = Date.now() - pressStartTimeRef.current;
+    isHoldingRef.current = false;
+
+    if (pressDuration < 350) {
+      // It was a short tap! Remain in listening state (toggle mode)
+      setIsToggleMode(true);
+      console.log("[InterviewControls] 🎙 Short tap: switching to click-to-submit mode");
+    } else {
+      // Long press: stop recording immediately on release
+      setIsToggleMode(false);
+      console.log("[InterviewControls] 🎙 Long press release: submitting audio response");
+      stopListening();
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (isHandsFree) return;
+    // If user was holding the mouse down and drags away, release recording safely
+    if (isHoldingRef.current && isListening && !isToggleMode) {
+      console.log("[InterviewControls] 🎙 Mouse left button while holding: auto-submitting");
+      isHoldingRef.current = false;
+      stopListening();
+    }
   };
 
   const handleEnd = () => {
@@ -73,10 +119,10 @@ const InterviewControls = () => {
       }}
     >
       {/* ── Mute button ── */}
-      <div className="flex flex-col items-center gap-1.5 w-24">
+      <div className="flex flex-col items-center gap-1.5 w-20">
         <motion.button
           onClick={toggleMute}
-          className={`w-12 h-12 rounded-full flex items-center justify-center transition-all ${
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all ${
             isMuted
               ? "bg-red-500/15 border border-red-500/40"
               : "bg-white/5 border border-white/10 hover:bg-white/10"
@@ -84,7 +130,7 @@ const InterviewControls = () => {
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
         >
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
             {isMuted ? (
               <>
                 <path d="M7 7.5A3 3 0 0113 10v0a3 3 0 01-6 0V7.5z" fill="rgba(255,80,80,0.8)" />
@@ -101,63 +147,101 @@ const InterviewControls = () => {
             )}
           </svg>
         </motion.button>
-        <span className="text-[11px] text-white/30 font-medium">{isMuted ? "Unmute" : "Mute"}</span>
+        <span className="text-[10px] text-white/30 font-medium">{isMuted ? "Unmute" : "Mute"}</span>
+      </div>
+
+      {/* ── Hands-Free Mode Toggle ── */}
+      <div className="flex flex-col items-center gap-1.5 w-20">
+        <motion.button
+          onClick={toggleHandsFree}
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all ${
+            isHandsFree
+              ? "bg-cyan-500/15 border border-cyan-500/50 text-cyan-400"
+              : "bg-white/5 border border-white/10 hover:bg-white/10 text-white/60"
+          }`}
+          whileHover={{ scale: 1.05 }}
+          whileTap={{ scale: 0.95 }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 10v4" />
+            <path d="M6 6v12" />
+            <path d="M9 3v18" />
+            <path d="M12 7v10" />
+            <path d="M15 5v14" />
+            <path d="M18 8v8" />
+            <path d="M21 10v4" />
+          </svg>
+        </motion.button>
+        <span className="text-[10px] text-white/30 font-medium">{isHandsFree ? "Auto Mode" : "Auto Mode"}</span>
       </div>
 
       {/* ── Push-to-Talk (center) ── */}
-      <div className="flex flex-col items-center gap-1.5">
+      <div className="flex flex-col items-center gap-1.5 min-w-[150px]">
         <motion.button
           onMouseDown={handleMicDown}
           onMouseUp={handleMicUp}
+          onMouseLeave={handleMouseLeave}
           onTouchStart={handleMicDown}
           onTouchEnd={handleMicUp}
-          disabled={!canSpeak && !isListening || isInterviewEnded}
+          disabled={(!canSpeak && !isListening) || isInterviewEnded || isHandsFree}
           className={`relative w-20 h-20 rounded-full flex items-center justify-center transition-all overflow-hidden
-            ${isInterviewEnded ? "opacity-30 cursor-not-allowed" : "cursor-pointer"}`}
-          whileHover={canSpeak ? { scale: 1.05 } : {}}
-          whileTap={canSpeak ? { scale: 0.94 } : {}}
+            ${isInterviewEnded ? "opacity-30 cursor-not-allowed" : isHandsFree ? "opacity-90 cursor-default" : "cursor-pointer"}`}
+          whileHover={canSpeak && !isHandsFree ? { scale: 1.05 } : {}}
+          whileTap={canSpeak && !isHandsFree ? { scale: 0.94 } : {}}
           style={{
             background: isListening
-              ? "radial-gradient(circle, rgba(0,243,255,0.25) 0%, rgba(0,120,200,0.3) 100%)"
+              ? isHandsFree
+                ? "radial-gradient(circle, rgba(6,182,212,0.3) 0%, rgba(8,145,178,0.3) 100%)"
+                : "radial-gradient(circle, rgba(0,243,255,0.25) 0%, rgba(0,120,200,0.3) 100%)"
               : voiceState === "thinking"
               ? "radial-gradient(circle, rgba(251,191,36,0.2) 0%, rgba(180,120,0,0.2) 100%)"
               : voiceState === "speaking"
               ? "radial-gradient(circle, rgba(100,80,180,0.2) 0%, rgba(60,40,120,0.2) 100%)"
               : "radial-gradient(circle, rgba(60,80,180,0.6) 0%, rgba(30,50,150,0.8) 100%)",
             border: isListening
-              ? "2px solid rgba(0,243,255,0.6)"
+              ? isHandsFree
+                ? "2px solid rgba(6,182,212,0.7)"
+                : "2px solid rgba(0,243,255,0.6)"
               : "2px solid rgba(100,120,255,0.4)",
             boxShadow: isListening
-              ? "0 0 40px rgba(0,243,255,0.4), 0 0 80px rgba(0,243,255,0.15)"
+              ? isHandsFree
+                ? "0 0 40px rgba(6,182,212,0.4), 0 0 80px rgba(6,182,212,0.15)"
+                : "0 0 40px rgba(0,243,255,0.4), 0 0 80px rgba(0,243,255,0.15)"
               : "0 0 30px rgba(60,80,220,0.3)",
           }}
         >
           {/* Pulse ring when listening */}
           {isListening && (
             <motion.div
-              className="absolute inset-0 rounded-full border-2 border-cyan-400/40"
+              className={`absolute inset-0 rounded-full border-2 ${isHandsFree ? "border-cyan-500/40" : "border-cyan-400/40"}`}
               animate={{ scale: [1, 1.4], opacity: [0.6, 0] }}
               transition={{ duration: 1, repeat: Infinity }}
             />
           )}
           <MicIcon active={isListening} muted={isMuted} />
         </motion.button>
-        <span className="text-[11px] text-white/30 font-medium">
+        <span className="text-[11px] text-white/30 font-medium text-center">
           {isListening
-            ? "Release to submit"
+            ? isHandsFree
+              ? "Auto (VAD) listening..."
+              : isToggleMode
+              ? "Click to submit"
+              : "Release to submit"
             : voiceState === "thinking"
             ? "Processing…"
             : voiceState === "speaking"
-            ? "AI speaking…"
-            : "Hold to speak"}
+            ? "AI speaking — tap to interrupt"
+            : isHandsFree
+            ? "Waiting for speech..."
+            : "Hold or Click to speak"}
         </span>
       </div>
 
       {/* ── End Interview ── */}
-      <div className="flex flex-col items-center gap-1.5 w-24">
+      <div className="flex flex-col items-center gap-1.5 w-20">
         <motion.button
           onClick={handleEnd}
-          className="w-12 h-12 rounded-full flex items-center justify-center bg-white/5 border border-white/10 hover:bg-red-500/15 hover:border-red-500/40 transition-all group"
+          className="w-11 h-11 rounded-full flex items-center justify-center bg-white/5 border border-white/10 hover:bg-red-500/15 hover:border-red-500/40 transition-all group"
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
         >
@@ -181,7 +265,7 @@ const InterviewControls = () => {
             <path d="M3 9.5H1.5M16.5 9.5H15" stroke="rgba(255,255,255,0.5)" strokeWidth="1.5" strokeLinecap="round" className="group-hover:stroke-red-400 transition-colors" />
           </svg>
         </motion.button>
-        <span className="text-[11px] text-white/30 font-medium">End</span>
+        <span className="text-[10px] text-white/30 font-medium">End</span>
       </div>
     </div>
   );

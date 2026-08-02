@@ -14,6 +14,7 @@ const CurrentQuestion = () => {
   const voiceState = useInterviewStore((s) => s.voiceState);
   const questions = useInterviewStore((s) => s.questions);
   const currentIndex = useInterviewStore((s) => s.currentQuestionIndex);
+  const warningMessage = useInterviewStore((s) => s.warningMessage);
 
   const currentQ = questions[currentIndex];
   if (!currentQ) return null;
@@ -23,14 +24,14 @@ const CurrentQuestion = () => {
   const isThinking = voiceState === "thinking";
 
   return (
-    <div className="absolute top-0 left-0 right-0 flex flex-col items-center pt-8 px-8 pointer-events-none z-20">
+    <div className="absolute top-6 left-1/2 -translate-x-1/2 w-[90%] max-w-xl bg-white/[0.03] border border-white/5 backdrop-blur-md px-6 py-4 rounded-2xl flex flex-col items-center shadow-2xl z-20 pointer-events-auto">
       {/* Question number badge */}
       <motion.div
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="flex items-center gap-2 mb-3"
+        className="flex items-center gap-2 mb-2.5"
       >
-        <span className="text-xs font-bold uppercase tracking-[0.2em] text-white/30">
+        <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/30">
           Question {currentIndex + 1} of {questions.length}
         </span>
       </motion.div>
@@ -41,17 +42,16 @@ const CurrentQuestion = () => {
           key={currentQ.id}
           initial={{ opacity: 0, y: 12, filter: "blur(4px)" }}
           animate={{
-            opacity: isListening || isThinking ? 0.35 : 1,
+            opacity: isListening || isThinking ? 0.45 : 1,
             y: 0,
             filter: "blur(0px)",
           }}
           exit={{ opacity: 0, y: -8, filter: "blur(4px)" }}
           transition={{ duration: 0.55, ease: "easeOut" }}
-          className="text-center font-medium leading-relaxed max-w-2xl"
+          className="text-center font-medium leading-relaxed max-w-lg text-white/90"
           style={{
-            fontSize: "clamp(1rem, 1.8vw, 1.25rem)",
-            color: isSpeaking ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.4)",
-            textShadow: isSpeaking ? "0 0 40px rgba(255,255,255,0.2)" : "none",
+            fontSize: "0.95rem",
+            textShadow: isSpeaking ? "0 0 30px rgba(255,255,255,0.15)" : "none",
           }}
         >
           {currentQ.text}
@@ -94,6 +94,21 @@ const CurrentQuestion = () => {
           </motion.div>
         )}
       </motion.div>
+
+      {/* Warning Message Toast */}
+      <AnimatePresence>
+        {warningMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.95 }}
+            className="mt-4 px-4 py-2.5 rounded-xl border border-red-500/20 bg-red-500/10 backdrop-blur-md flex items-center gap-2 pointer-events-auto shadow-lg"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+            <span className="text-red-300 text-xs font-semibold">{warningMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
