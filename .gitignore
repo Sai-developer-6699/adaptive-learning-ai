@@ -187,3 +187,8 @@ $RECYCLE.BIN/
 *.orig
 *.rej
 *.patch
+
+# Large 3D Avatar Binaries & Archives
+*.glb
+neurotutor-ui/avatar/*.zip
+neurotutor-ui/public/digital-human/avatars/source/
