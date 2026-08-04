@@ -317,10 +317,10 @@ CELERY_TASK_ROUTES = {
 
 # Long-term memory settings
 MEMORY_SUMMARY_ENABLED = True
-MEMORY_SUMMARY_MODEL = 'llama-3.3-70b-versatile'
+MEMORY_SUMMARY_MODEL = 'openai/gpt-oss-120b'
 
 # Recommendation Engine thresholds
 RECOMMENDATION_P1_THRESHOLD = 5.0
 RECOMMENDATION_P2_THRESHOLD = 2.0
 
-
+
