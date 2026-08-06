@@ -54,9 +54,9 @@ class AIService:
         self, 
         prompt: str, 
         system_prompt: str,
-        model: str = "llama-3.1-8b-instant",
+        model: str = "openai/gpt-oss-120b",
         temperature: float = 0.7,
-        max_tokens: int = 250
+        max_tokens: int = 500
     ) -> Optional[str]:
         """
         Call Groq API asynchronously with retry logic.
@@ -74,6 +74,7 @@ class AIService:
                     ],
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    reasoning_effort="low",
                     timeout=30
                 )
                 return response.choices[0].message.content
@@ -132,7 +133,7 @@ class AIService:
                     'concept': concept,
                     'bloom_level': bloom_level,
                     'feedback': feedback,
-                    'model': 'llama-3.1-8b-instant'
+                    'model': 'openai/gpt-oss-120b'
                 }
             )
         
@@ -190,9 +191,9 @@ class AIService:
         hint = await self._call_llm(
             prompt=user_prompt,
             system_prompt=system_prompt,
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-120b",
             temperature=0.8,
-            max_tokens=150
+            max_tokens=400
         )
         
         if hint:
@@ -321,9 +322,9 @@ class AIService:
         raw_response = await self._call_llm(
             prompt=user_prompt,
             system_prompt=system_prompt,
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-120b",
             temperature=0.1,   # Low temp for deterministic grading
-            max_tokens=150,
+            max_tokens=400,
         )
 
         # --- Parse LLM JSON response ---
