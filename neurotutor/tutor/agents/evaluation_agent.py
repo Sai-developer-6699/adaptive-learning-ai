@@ -20,7 +20,7 @@ from .base import AgentContext, AgentResult, BaseAgent, get_groq_client, parse_j
 
 logger = logging.getLogger(__name__)
 
-EVAL_MODEL    = "llama-3.3-70b-versatile"
+EVAL_MODEL    = "openai/gpt-oss-120b"
 EVAL_TIMEOUT  = 5.0   # seconds
 EVAL_TEMP     = 0.1   # low temperature for consistent grading
 
@@ -60,7 +60,8 @@ Respond ONLY with valid JSON (no markdown, no extra text):
                 {"role": "user",   "content": prompt}
             ],
             temperature=EVAL_TEMP,
-            max_tokens=200,
+            max_tokens=512,
+            reasoning_effort="low",
         )
 
         raw = response.choices[0].message.content.strip()

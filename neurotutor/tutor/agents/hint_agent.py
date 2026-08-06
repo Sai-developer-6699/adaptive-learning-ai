@@ -23,7 +23,7 @@ from .base import AgentContext, BaseAgent, get_groq_client
 
 logger = logging.getLogger(__name__)
 
-HINT_MODEL   = "llama-3.1-8b-instant"   # fast + cheap
+HINT_MODEL   = "openai/gpt-oss-120b"
 HINT_TIMEOUT = 3.0
 HINT_TEMP    = 0.4
 
@@ -70,7 +70,8 @@ Reply with ONLY the hint text (1-3 sentences). No preamble, no "Sure!", no expla
                 {"role": "user",   "content": prompt}
             ],
             temperature=HINT_TEMP,
-            max_tokens=150,
+            max_tokens=400,
+            reasoning_effort="low",
         )
 
         hint = response.choices[0].message.content.strip()
