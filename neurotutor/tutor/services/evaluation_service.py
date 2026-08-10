@@ -359,8 +359,8 @@ class EvaluationService:
                     if not hasattr(self, "_original_keys") or self._original_keys is None:
                         k0 = os.getenv("GROQ_API_KEY")
                         k1 = os.getenv("GROQ_API_KEY_1")
-                        k2 = os.getenv("GROQ_API_KEY_2")
-                        self._original_keys = [k for k in [k0, k1, k2] if k]
+                        # GROQ_API_KEY_2 is reserved for voice generation (TTSService)
+                        self._original_keys = [k for k in [k0, k1] if k]
                     
                     keys = self._original_keys
                     if keys:
@@ -420,10 +420,11 @@ class EvaluationService:
 
         async def _async_call() -> str:
             response = await client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,
-                max_tokens=400,
+                max_tokens=800,
+                reasoning_effort="low",
                 timeout=10,
             )
             return response.choices[0].message.content

@@ -72,17 +72,33 @@ class MasteryService:
         mastery.save()
         return mastery
     
-    def get_next_question(self, user, concept: Optional[str] = None) -> Optional['Question']:
+    def get_next_question(self, user, concept: Optional[str] = None, category: Optional[str] = None) -> Optional['Question']:
         """
         Get next appropriate question based on mastery
         
         Strategy:
         1. If concept specified, use that
-        2. Otherwise, pick weakest concept
-        3. Find unanswered questions at current Bloom level
-        4. If none, find questions at next level (ZPD)
+        2. Else if category specified, filter unanswered questions in that category
+        3. Otherwise, pick weakest concept
+        4. Find unanswered questions at current Bloom level
+        5. If none, find questions at next level (ZPD) or matching concept/category
         """
-        
+        cat_filter = (category or "").strip().lower()
+        if cat_filter == "all":
+            cat_filter = ""
+
+        # Get questions user has answered correctly or skipped
+        answered_correctly = Response.objects.filter(
+            user=user,
+            is_correct=True
+        ).values_list('question_id', flat=True)
+
+        from tutor.models import SkippedQuestion
+        skipped = SkippedQuestion.objects.filter(
+            user=user
+        ).values_list('question_id', flat=True)
+        excluded_ids = list(answered_correctly) + list(skipped)
+
         # Determine concept and target level
         if concept:
             try:
@@ -90,6 +106,11 @@ class MasteryService:
                 target_level = mastery.current_level
             except Mastery.DoesNotExist:
                 target_level = 'remember'
+        elif cat_filter:
+            # Pick a question directly within the requested category
+            base_qs = Question.objects.filter(category=cat_filter).exclude(id__in=excluded_ids)
+            q = base_qs.order_by('?').first()
+            return q
         else:
             # Get weakest concept
             masteries = Mastery.objects.filter(user=user)
@@ -113,44 +134,26 @@ class MasteryService:
                     target_level = 'remember'
                 else:
                     return None
-        
-        # Get questions user has answered correctly
-        answered_correctly = Response.objects.filter(
-            user=user,
-            is_correct=True
-        ).values_list('question_id', flat=True)
-        
-        # Get questions user has skipped
-        from tutor.models import SkippedQuestion
-        skipped = SkippedQuestion.objects.filter(
-            user=user
-        ).values_list('question_id', flat=True)
-        
-        # Combine excluded IDs (union of QuerySets would be evaluated, so doing python set is an option, but we can just use Django exclude chaining)
-        # However, passing lists to in__ is easiest. Since we don't have millions of records per user, getting list is fine.
-        excluded_ids = list(answered_correctly) + list(skipped)
+
+        base_qs = Question.objects.filter(concept__iexact=concept).exclude(id__in=excluded_ids)
+        if cat_filter:
+            cat_qs = base_qs.filter(category=cat_filter)
+            if cat_qs.exists():
+                base_qs = cat_qs
 
         # Try to find question at current level
-        question = Question.objects.filter(
-            concept=concept,
-            bloom_level=target_level
-        ).exclude(
-            id__in=excluded_ids
-        ).order_by('?').first()
+        question = base_qs.filter(bloom_level=target_level).order_by('?').first()
         
-        # If no questions at current level, try next level (ZPD)
+        # If no questions at current level, try next level (ZPD), then any Bloom level for that concept/category
         if not question:
-            current_num = self.BLOOM_LEVELS[target_level]
+            current_num = self.BLOOM_LEVELS.get(target_level, 1)
             if current_num < 6:
                 next_level = [k for k, v in self.BLOOM_LEVELS.items() 
                              if v == current_num + 1][0]
-                
-                question = Question.objects.filter(
-                    concept=concept,
-                    bloom_level=next_level
-                ).exclude(
-                    id__in=excluded_ids
-                ).order_by('?').first()
+                question = base_qs.filter(bloom_level=next_level).order_by('?').first()
+
+        if not question:
+            question = base_qs.order_by('?').first()
         
         return question
     
