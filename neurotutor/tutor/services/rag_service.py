@@ -171,5 +171,70 @@ class RAGService:
         """Format chunks into a single string for the Prompt"""
         return "\n\n---\n\n".join(chunks)
 
+    def get_index_stats(self) -> dict:
+        """Return live indexed document/chunk count for Teacher Knowledge Base."""
+        total = 0
+        if self.col_text:
+            try:
+                total = self.col_text.count()
+            except Exception:
+                total = len(getattr(self, "documents", []) or [])
+        return {
+            "total_chunks": total,
+            "bm25_docs": len(getattr(self, "documents", []) or []),
+            "ready": bool(self.col_text),
+        }
+
+    def upsert_markdown_document(self, topic_key: str, rel_path: str, content: str) -> int:
+        """
+        Chunk updated markdown material into `course_content_text` (ChromaDB)
+        and rebuild the in-memory BM25 index immediately.
+        Returns number of chunks indexed for this topic.
+        """
+        if not self.col_text or not content or not content.strip():
+            return 0
+
+        # Split by paragraphs/headings into ~700-char chunks with slight continuity
+        paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+        chunks = []
+        buf = ""
+        for para in paragraphs:
+            if buf and len(buf) + len(para) + 2 > 750:
+                chunks.append(buf)
+                buf = para
+            else:
+                buf = f"{buf}\n\n{para}".strip() if buf else para
+        if buf:
+            chunks.append(buf)
+
+        if not chunks:
+            return 0
+
+        safe_prefix = topic_key.replace("/", "__").replace(" ", "_")
+        # Remove old chunks for this topic_key if present
+        try:
+            existing = self.col_text.get(where={"topic_key": topic_key})
+            if existing and existing.get("ids"):
+                self.col_text.delete(ids=existing["ids"])
+        except Exception:
+            pass
+
+        ids = [f"kb_{safe_prefix}_{i}" for i in range(len(chunks))]
+        subject = topic_key.split("/")[0] if "/" in topic_key else "general"
+        concept = topic_key.split("/")[-1]
+        metadatas = [
+            {
+                "topic_key": topic_key,
+                "source": rel_path,
+                "subject": subject,
+                "concept": concept,
+                "chunk_index": i,
+            }
+            for i in range(len(chunks))
+        ]
+        self.col_text.upsert(ids=ids, documents=chunks, metadatas=metadatas)
+        self._build_bm25_index()
+        return len(chunks)
+
 # Singleton instance
 rag_service = RAGService()
