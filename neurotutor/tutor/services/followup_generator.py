@@ -18,6 +18,8 @@ import json
 import logging
 import random
 
+from asgiref.sync import async_to_sync
+
 from tutor.agents.base import get_groq_client
 
 logger = logging.getLogger(__name__)
@@ -25,8 +27,8 @@ logger = logging.getLogger(__name__)
 
 # ── System Prompt ─────────────────────────────────────────────────────────────
 
-SYSTEM_PROMPT = """You are a warm, professional campus placement technical interviewer.
-A student just answered your question. Your task is to respond naturally.
+SYSTEM_PROMPT = """You are Daniel, a warm, professional campus placement technical interviewer.
+A student just answered your question. Your task is to respond naturally as their interviewer.
 
 RULES:
 1. Write ONE short acknowledgment (max 12 words). Reference a keyword the student used if possible.
@@ -128,16 +130,20 @@ class FollowUpGenerator:
                 transcript, depth_result, next_question_text, kw_str
             )
 
-            resp = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user",   "content": user_msg},
-                ],
-                response_format={"type": "json_object"},
-                max_tokens=140,
-                temperature=0.75,
-            )
+            async def _call_followup():
+                return await client.chat.completions.create(
+                    model="openai/gpt-oss-120b",
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user",   "content": user_msg},
+                    ],
+                    response_format={"type": "json_object"},
+                    max_tokens=400,
+                    reasoning_effort="low",
+                    temperature=0.75,
+                )
+
+            resp = async_to_sync(_call_followup)()
 
             raw = resp.choices[0].message.content
             data = json.loads(raw)

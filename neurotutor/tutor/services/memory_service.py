@@ -308,7 +308,7 @@ class MemoryService:
         to decide whether to call Groq or use the deterministic fallback.
         """
         enabled = getattr(settings, "MEMORY_SUMMARY_ENABLED", True)
-        model = getattr(settings, "MEMORY_SUMMARY_MODEL", "llama-3.3-70b-versatile")
+        model = getattr(settings, "MEMORY_SUMMARY_MODEL", "openai/gpt-oss-120b")
         
         # Build deterministic fallback summary
         strong_str = ", ".join(strong_concepts) if strong_concepts else "None"
@@ -342,7 +342,8 @@ class MemoryService:
                     model=model,
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.3,
-                    max_tokens=100,
+                    max_tokens=300,
+                    reasoning_effort="low",
                     timeout=8,
                 )
                 return response.choices[0].message.content.strip()
