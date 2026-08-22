@@ -320,7 +320,9 @@ COURSE_STRUCTURE = {
     'operating_systems': [
         'process_management', 'threads', 'cpu_scheduling', 'deadlock',
         'memory_management', 'virtual_memory', 'paging', 'segmentation',
-        'file_systems', 'disk_scheduling',
+        'file_systems', 'disk_scheduling', 'process_synchronization',
+        'inter_process_communication', 'system_calls_and_interrupts',
+        'page_replacement_algorithms',
     ],
     'computer_networks': [
         'osi_model', 'tcp_ip', 'http_https', 'dns',
@@ -331,6 +333,8 @@ COURSE_STRUCTURE = {
         'relational_model', 'sql_basics', 'normalization', 'transactions',
         'acid_properties', 'indexing', 'query_optimization',
         'nosql_databases', 'database_design', 'concurrency_control',
+        'transaction_isolation_levels', 'b_trees_and_b_plus_trees',
+        'database_recovery_and_logging', 'joins_and_query_execution',
     ],
     'system_design': [
         'scalability', 'load_balancing', 'caching', 'database_sharding',
