@@ -1,4 +1,4 @@
-# Vpc
+# Virtual Private Cloud (VPC)
 
 ## Overview
 A Virtual Private Cloud (VPC) is a virtual network dedicated to a specific user or organization within a cloud computing environment. It allows users to create and manage their own virtual networks, including subnets, routing tables, and security groups, providing a high level of control and security. Understanding VPC is crucial for any cloud-based application or infrastructure, as it provides a foundation for secure and scalable networking.
