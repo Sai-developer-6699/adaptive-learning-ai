@@ -141,6 +141,7 @@ class Command(BaseCommand):
             'programming_basics': 'technical',
             'algorithms': 'technical',
             'data_structures': 'technical',
+            'database_systems': 'technical',
             'system_design': 'system_design',
             'operating_systems': 'technical',
             'software_engineering': 'theoretical',
@@ -183,7 +184,7 @@ Respond in JSON format:
 
         try:
             response = self.groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[
                     {
                         "role": "system",
