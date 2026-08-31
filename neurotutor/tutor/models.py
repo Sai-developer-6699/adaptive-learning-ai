@@ -22,8 +22,15 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin):
+    ROLE_CHOICES = [
+        ('student', 'Student'),
+        ('teacher', 'Teacher'),
+        ('alumni', 'Alumni'),
+    ]
     email = models.EmailField(unique=True)
     name = models.CharField(max_length=255)
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='student')
+    must_change_password = models.BooleanField(default=False)
     created_at = models.DateTimeField(default=timezone.now)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
@@ -430,8 +437,17 @@ class CompanyPack(models.Model):
 
 
 class TutorQuestion(models.Model):
+    CATEGORY_CHOICES = [
+        ('technical', 'Technical'),
+        ('behavioral', 'Behavioral'),
+        ('system_design', 'System Design'),
+        ('coding', 'Coding'),
+        ('theoretical', 'Theoretical'),
+    ]
     company_pack = models.ForeignKey(CompanyPack, on_delete=models.CASCADE, related_name='questions')
     question_text = models.TextField()
+    category = models.CharField(max_length=50, choices=CATEGORY_CHOICES, default='technical')
+    concept = models.CharField(max_length=120, blank=True, default='')
     expected_keywords = ArrayField(models.CharField(max_length=255))
     rubric_guidelines = models.TextField()
     difficulty = models.CharField(
@@ -449,6 +465,9 @@ class TutorQuestion(models.Model):
             ('create', 'Create')
         ]
     )
+    is_active = models.BooleanField(default=True)
+    source = models.CharField(max_length=30, default='seeded')
+    submitted_by_name = models.CharField(max_length=120, blank=True, default='')
 
     class Meta:
         db_table = 'tutor_question'
@@ -737,4 +756,192 @@ class AsyncJob(models.Model):
         verbose_name_plural = 'Async Jobs'
 
     def __str__(self):
-        return f"Job {self.id} ({self.status})"
+        return f"Job {self.id} ({self.status})"
+
+
+# ── Alumni Hub Models (Teacher-Approved Mentorship & Direct Resume Sharing) ──
+
+class AlumniMentor(models.Model):
+    user = models.OneToOneField(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='mentor_profile')
+    name = models.CharField(max_length=120)
+    role = models.CharField(max_length=120)
+    company = models.CharField(max_length=120)
+    batch = models.CharField(max_length=32, default="Class of '22")
+    avatar_url = models.URLField(max_length=500, blank=True, default="")
+    focus_bio = models.TextField()
+    skills = models.JSONField(default=list)
+    faculty_moderator = models.CharField(max_length=120, default="Prof. Sharma")
+    max_active_mentees = models.IntegerField(default=4)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_alumnimentor'
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.name} ({self.role} @ {self.company})"
+
+
+class StudentResume(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='alumni_resume')
+    file = models.FileField(upload_to='resumes/')
+    original_filename = models.CharField(max_length=255)
+    extracted_text = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tutor_studentresume'
+
+    def __str__(self):
+        return f"{self.user.email} - {self.original_filename}"
+
+
+class AlumniConnection(models.Model):
+    STATUS_CHOICES = [
+        ('pending_teacher', 'Pending Teacher Approval'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+        ('disconnected', 'Disconnected'),
+    ]
+
+    student = models.ForeignKey(User, on_delete=models.CASCADE, related_name='alumni_connections')
+    mentor = models.ForeignKey(AlumniMentor, on_delete=models.CASCADE, related_name='student_connections')
+    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default='pending_teacher')
+    note = models.TextField(blank=True, default="")
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='approved_alumni_connections',
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    disconnected_by = models.CharField(max_length=20, blank=True, default="")
+    disconnected_at = models.DateTimeField(null=True, blank=True)
+    validation_status = models.CharField(max_length=40, blank=True, default="")
+    student_last_read_at = models.DateTimeField(null=True, blank=True)
+    alumni_last_read_at = models.DateTimeField(null=True, blank=True)
+    resume_seen_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tutor_alumniconnection'
+        unique_together = ('student', 'mentor')
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f"{self.student.email} <-> {self.mentor.name} ({self.status})"
+
+
+class AlumniMessage(models.Model):
+    SENDER_CHOICES = [
+        ('student', 'Student'),
+        ('alumni', 'Alumni'),
+    ]
+
+    connection = models.ForeignKey(AlumniConnection, on_delete=models.CASCADE, related_name='messages')
+    sender_role = models.CharField(max_length=20, choices=SENDER_CHOICES)
+    sender_name = models.CharField(max_length=120)
+    body = models.TextField()
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_alumnimessage'
+        ordering = ['created_at', 'id']
+
+    def __str__(self):
+        return f"[{self.connection_id}] {self.sender_role}: {self.body[:40]}"
+
+
+class SubmittedInterviewQuestion(models.Model):
+    STATUS_CHOICES = [
+        ('pending', 'Pending Teacher Review'),
+        ('published_pack', 'Published to Company Pack'),
+        ('published_bank', 'Published to Question Bank'),
+        ('dismissed', 'Dismissed'),
+    ]
+
+    mentor = models.ForeignKey(
+        AlumniMentor,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='submitted_questions',
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='alumni_question_submissions',
+    )
+    company = models.CharField(max_length=120)
+    round_type = models.CharField(max_length=60, default='System Design')
+    category = models.CharField(max_length=50, default='system_design')
+    difficulty = models.CharField(max_length=20, default='medium')
+    question_text = models.TextField()
+    answer_notes = models.TextField(blank=True, default='')
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='pending')
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_submissions',
+    )
+    published_pack = models.ForeignKey(CompanyPack, on_delete=models.SET_NULL, null=True, blank=True)
+    published_question = models.ForeignKey(Question, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tutor_submittedinterviewquestion'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.company} ({self.round_type}): {self.question_text[:45]}"
+
+
+class CourseMaterialRecord(models.Model):
+    topic_key = models.CharField(max_length=200, unique=True)
+    subject = models.CharField(max_length=80)
+    concept_slug = models.CharField(max_length=120, db_index=True)
+    rel_path = models.CharField(max_length=255)
+    chunks_count = models.IntegerField(default=0)
+    last_indexed_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+
+    class Meta:
+        db_table = 'tutor_coursematerialrecord'
+        ordering = ['topic_key']
+
+    def __str__(self):
+        return f"{self.topic_key} -> {self.rel_path}"
+
+
+class AccountInviteToken(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='invite_tokens')
+    token = models.CharField(max_length=96, unique=True, db_index=True)
+    role = models.CharField(max_length=20, choices=User.ROLE_CHOICES, default='alumni')
+    invited_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='sent_account_invites',
+    )
+    department_or_company = models.CharField(max_length=120, blank=True, default='')
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_accountinvitetoken'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Invite({self.user.email}, role={self.role}, used={bool(self.used_at)})"
+
