@@ -4,10 +4,30 @@ from django.contrib.auth import get_user_model
 User = get_user_model()
 
 class UserSerializer(serializers.ModelSerializer):
+    effective_role = serializers.SerializerMethodField()
+
     class Meta:
         model = User
-        fields = ['id', 'email', 'name', 'created_at', 'is_active']
-        read_only_fields = ['created_at']
+        fields = [
+            'id',
+            'email',
+            'name',
+            'role',
+            'effective_role',
+            'must_change_password',
+            'created_at',
+            'is_active',
+            'is_staff',
+            'is_superuser',
+        ]
+        read_only_fields = ['created_at', 'is_staff', 'is_superuser']
+
+    def get_effective_role(self, obj):
+        if getattr(obj, 'role', '') == 'teacher' or obj.is_staff or obj.is_superuser:
+            return 'teacher'
+        if getattr(obj, 'role', '') == 'alumni':
+            return 'alumni'
+        return 'student'
 
 
 class RegisterSerializer(serializers.ModelSerializer):
