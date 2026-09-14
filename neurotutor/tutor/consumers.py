@@ -170,6 +170,7 @@ class InterviewConsumer(AsyncJsonWebsocketConsumer):
 
             config = LocalAgentConfig(
                 system_instructions=(
+                    "You are Hannah, a warm, professional technical interviewer. "
                     "Conduct the technical assessment using the tech-interview-flow skill. "
                     f"The current candidate is answering Question ID {question_data['id']}: '{question_data['text']}'. "
                     f"Expected keywords are: {', '.join(question_data['expected_keywords'])}. "
@@ -213,18 +214,18 @@ class InterviewConsumer(AsyncJsonWebsocketConsumer):
                 # Retrieve next question or determine if we should probe
                 next_payload = await self.determine_next_flow_step(question_data, depth_result, answer.id)
                 
-                # 5. Generate TTS WAV file if Piper is available
+                # 5. Generate TTS WAV file if a real TTS backend is available
                 audio_url = None
                 try:
-                    if await sync_to_async(tts_service.is_piper_available)():
+                    if await sync_to_async(tts_service.is_tts_available)():
                         output_dir = os.path.join(settings.MEDIA_ROOT, "questions")
                         os.makedirs(output_dir, exist_ok=True)
                         output_filename = f"session_{self.session_id}_ans_{answer.id}_rec.wav"
                         output_path = os.path.join(output_dir, output_filename)
                         
-                        await sync_to_async(tts_service.generate_speech)(full_verbal_text, output_path)
-                        audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
-                        logger.info(f"Generated TTS WAV file in consumer: {audio_url}")
+                        if await sync_to_async(tts_service.generate_real_speech)(full_verbal_text, output_path):
+                            audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
+                            logger.info(f"Generated TTS WAV file in consumer: {audio_url}")
                 except Exception as e_tts:
                     logger.warning(f"Failed to generate TTS audio in consumer: {e_tts}")
 
