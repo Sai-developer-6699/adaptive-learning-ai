@@ -20,6 +20,143 @@ from tutor.services.followup_generator import followup_generator
 logger = logging.getLogger(__name__)
 
 
+def _select_pack_questions(session):
+    """Return active TutorQuestions for the session's pack, filtered cleanly by interview_type when matching questions exist."""
+    qs = TutorQuestion.objects.filter(company_pack=session.company_pack, is_active=True).order_by('id')
+    itype = (session.interview_type or '').strip().lower()
+    if itype in ('behavioral', 'hr'):
+        filtered = qs.filter(category='behavioral')
+        if filtered.exists():
+            return filtered
+    elif itype == 'technical':
+        filtered = qs.exclude(category='behavioral')
+        if filtered.exists():
+            return filtered
+    return qs
+
+
+def run_inline_evaluation(session_id, question_id, audio_file_path=None, transcript_text=None, duration_seconds=10.0, job_id=None):
+    """
+    Runs full evaluation + next-question generation directly in-process (used in background thread
+    when a separate Celery worker/Redis broker is not running on Windows).
+    """
+    from django.db import close_old_connections, transaction
+    close_old_connections()
+    try:
+        job = AsyncJob.objects.get(id=job_id)
+        job.started_at = timezone.now()
+        job.task_type = "text_evaluation" if transcript_text is not None else "audio_evaluation"
+        job.progress = 20
+        job.save()
+
+        if transcript_text is not None:
+            text_val = " ".join(str(transcript_text).split())
+            words = len(text_val.split())
+            safe_dur = max(2.0, float(duration_seconds or max(4.0, words / 2.2)))
+            transcript_data = {
+                "text": text_val,
+                "segments": [{"start": 0.0, "end": safe_dur, "text": text_val}],
+                "confidence": 1.0,
+            }
+        else:
+            transcript_data = stt_service.transcribe(audio_file_path)
+            text_val = transcript_data["text"]
+            safe_dur = max(1.0, float(duration_seconds or 2.0))
+
+        job.progress = 40
+        job.save()
+
+        metrics = voice_metrics_service.analyze(transcript_data, safe_dur)
+        low_quality = False if transcript_text is not None else voice_metrics_service.is_low_quality(metrics)
+        voice_score = None if low_quality else voice_metrics_service.compute_voice_score(metrics)
+
+        job.progress = 60
+        job.save()
+
+        question = TutorQuestion.objects.get(id=question_id)
+        session = TutorInterviewSession.objects.get(id=session_id)
+        eval_result = evaluation_service.evaluate(
+            transcript_text=text_val,
+            rubric_guidelines=question.rubric_guidelines or "",
+            expected_keywords=list(question.expected_keywords or []),
+        )
+
+        job.progress = 80
+        job.save()
+
+        answer = Answer.objects.create(
+            session=session,
+            question=question,
+            transcript_text=text_val,
+            audio_duration_seconds=safe_dur,
+        )
+        SemanticEvaluation.objects.create(
+            answer=answer,
+            score=eval_result.semantic_score / 10.0,
+            evidence_quotes=[],
+            matching_concepts=eval_result.mentioned_concepts,
+            missing_concepts=eval_result.missing_concepts,
+            strengths="; ".join(eval_result.strengths) if eval_result.strengths else "",
+            weaknesses="; ".join(eval_result.weaknesses) if eval_result.weaknesses else "",
+            confidence=eval_result.confidence,
+            feedback=f"Coverage: {eval_result.concept_coverage_pct}%, Depth: {eval_result.llm_depth_score}/100",
+            evaluator_model=eval_result.evaluator_model,
+            recommended_topics=eval_result.recommended_topics,
+            score_explanation=eval_result.score_explanation,
+            evaluation_version="v2",
+        )
+        VoiceEvaluation.objects.create(
+            answer=answer,
+            pace_wpm=metrics["pace_wpm"],
+            filler_words_count=metrics["filler_words_count"],
+            filler_words_detected=metrics["filler_words_detected"],
+            pause_duration_seconds=metrics["pause_duration_seconds"],
+            clarity_score=voice_score / 100.0 if voice_score is not None else None,
+            transcription_confidence=metrics["transcription_confidence"],
+            voice_metrics_version=metrics["voice_metrics_version"],
+            voice_quality_low=low_quality,
+        )
+
+        if audio_file_path and os.path.exists(audio_file_path):
+            try:
+                os.remove(audio_file_path)
+            except Exception:
+                pass
+
+        try:
+            StudentProfile.objects.get_or_create(student=session.student, college=session.college)
+            with transaction.atomic():
+                profile = StudentProfile.objects.select_for_update().get(
+                    student=session.student,
+                    college=session.college,
+                )
+                pri_service.update_aggregates(profile, eval_result, voice_score, session)
+        except Exception as e_mem:
+            logger.error(f"Failed to update student profile: {e_mem}")
+
+        try:
+            depth_result = depth_scorer.score(
+                transcript=text_val,
+                expected_keywords=list(question.expected_keywords or []),
+            )
+        except Exception:
+            depth_result = None
+
+        process_next_question_task(session_id, job_id, answer.id, depth_result, run_inline=True)
+    except Exception as exc:
+        logger.exception(f"Error in run_inline_evaluation: {exc}")
+        try:
+            job = AsyncJob.objects.get(id=job_id)
+            job.status = 'failed'
+            job.completed_at = timezone.now()
+            job.error_code = 'eval_error'
+            job.save()
+        except Exception:
+            pass
+    finally:
+        close_old_connections()
+
+
 @shared_task(bind=True, max_retries=3, queue='evaluation_queue')
 def process_evaluation_task(self, session_id, question_id, audio_file_path, duration_seconds, job_id):
     """
@@ -193,7 +330,7 @@ def process_evaluation_task(self, session_id, question_id, audio_file_path, dura
         raise self.retry(exc=exc)
 
 @shared_task(queue='tts_queue')
-def process_next_question_task(session_id, job_id, answer_id, depth_result=None):
+def process_next_question_task(session_id, job_id, answer_id, depth_result=None, run_inline=False):
     """
     Task B: Select next question, generate conversational response.
 
@@ -212,8 +349,7 @@ def process_next_question_task(session_id, job_id, answer_id, depth_result=None)
         
         # 1. Select Next Question (Unanswered from the Company Pack)
         logger.info("Step 1: Selecting next question...")
-        company_pack = session.company_pack
-        all_questions = TutorQuestion.objects.filter(company_pack=company_pack).order_by('id')
+        all_questions = _select_pack_questions(session)
         answered_question_ids = list(
             Answer.objects.filter(session=session).values_list('question_id', flat=True)
         )
@@ -280,20 +416,18 @@ def process_next_question_task(session_id, job_id, answer_id, depth_result=None)
                     "response_type": "probe" if force_probe else "next",
                 }
 
-            # 4. Generate TTS audio only if Piper is available
+            # 4. Generate TTS audio if a real TTS backend is available
             output_dir = os.path.join(settings.MEDIA_ROOT, "questions")
             os.makedirs(output_dir, exist_ok=True)
             output_filename = f"session_{session.id}_question_{target_question.id}_conv.wav"
             output_path = os.path.join(output_dir, output_filename)
 
-            is_piper_active = tts_service.is_piper_available()
-            if is_piper_active:
+            audio_url = None
+            if tts_service.is_tts_available():
                 # TTS for the full conversational turn (ack + question combined)
                 full_text = f"{conv_response['acknowledgment']} {conv_response['question_text']}"
-                tts_service.generate_speech(full_text, output_path)
-                audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
-            else:
-                audio_url = None
+                if tts_service.generate_real_speech(full_text, output_path):
+                    audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
 
             # 5. Update Async Job completed
             job.status = 'completed'
@@ -368,8 +502,14 @@ def process_next_question_task(session_id, job_id, answer_id, depth_result=None)
             }
             job.save()
             
-            # Trigger background memory digestion task
-            digest_session_task.delay(session_id)
+            # Trigger background memory digestion (inline when worker not running)
+            if run_inline:
+                try:
+                    memory_service.digest_session(session_id)
+                except Exception as e_dig:
+                    logger.warning(f"Inline session digestion skipped: {e_dig}")
+            else:
+                digest_session_task.delay(session_id)
             
     except Exception as e:
         logger.exception(f"Error in process_next_question_task: {e}")
