@@ -190,13 +190,16 @@ async def get_random_question(request):
     """
     ASYNC: Get an adaptive question based on the user's current mastery level.
     Falls back to random if no adaptive question is available.
-    Accepts optional ?concept= query param to filter by concept.
+    Accepts optional ?concept= and ?category= query params.
     """
     concept = request.query_params.get('concept', None)
+    category = request.query_params.get('category', None)
 
     # Try adaptive selection first (async wrapper)
     try:
-        question = await sync_to_async(mastery_service.get_next_question)(request.user, concept=concept)
+        question = await sync_to_async(mastery_service.get_next_question)(
+            request.user, concept=concept, category=category
+        )
     except Exception as e:
         logger.warning(f"Adaptive question selection failed, falling back to random: {e}")
         question = None
@@ -216,6 +219,8 @@ async def get_random_question(request):
             qs = Question.objects.exclude(id__in=excluded_ids)
             if concept:
                 qs = qs.filter(concept__iexact=concept)
+            if category and category.lower() != 'all':
+                qs = qs.filter(category__iexact=category)
             return qs.order_by('?').first()
         
         question = await sync_to_async(_get_random)()
@@ -225,6 +230,9 @@ async def get_random_question(request):
 
     serializer = QuestionSerializer(question)
     data = serializer.data
+    from tutor.data.course_catalog import resolve_material_path
+    _, rel_path = resolve_material_path(question.concept)
+    data['material_topic'] = rel_path[:-3] if rel_path and rel_path.endswith('.md') else (question.concept or '')
 
     # Phase 8: include prerequisite_hint and latencies via ConceptMapper
     # Uses the ConceptMapperAgent via the orchestrator (now awaited natively)
@@ -666,14 +674,16 @@ async def get_mastery_summary(request):
 @permission_classes([IsAuthenticated])
 async def get_next_question(request):
     """
-    Get adaptive next question based on mastery
+    Get adaptive next question based on mastery, with optional ?concept= and ?category= filters.
     """
     
     concept = request.query_params.get('concept')
+    category = request.query_params.get('category')
     
     question = await sync_to_async(mastery_service.get_next_question)(
         request.user,
-        concept
+        concept,
+        category,
     )
     
     if not question:
@@ -683,8 +693,9 @@ async def get_next_question(request):
         )
         
         return Response({
-            'message': 'No more questions available' if concept else 'All questions mastered!',
+            'message': 'No more questions available' if (concept or category) else 'All questions mastered!',
             'concept': concept,
+            'category': category,
             'recommended_concepts': recommended,
             'should_advance': True
         })
@@ -698,14 +709,21 @@ async def get_next_question(request):
         current_level = mastery.current_level
     except Mastery.DoesNotExist:
         current_level = 'remember'
+
+    from tutor.data.course_catalog import resolve_material_path
+    _, rel_path = resolve_material_path(question.concept)
+    material_topic = rel_path[:-3] if rel_path and rel_path.endswith('.md') else (question.concept or '')
     
     return Response({
         'question': {
             'id': question.id,
             'text': question.text,
             'concept': question.concept,
+            'category': question.category,
+            'sub_category': question.sub_category,
             'bloom_level': question.bloom_level,
-            'difficulty': question.difficulty
+            'difficulty': question.difficulty,
+            'material_topic': material_topic,
         },
         'current_mastery': current_level,
         'target_level': question.bloom_level
@@ -803,9 +821,9 @@ async def get_leaderboard(request):
     """
     Get top users by XP
     """
-    leaderboard = await sync_to_async(gamification_service.get_leaderboard)(
-        limit=5
-    )
+    leaderboard = await sync_to_async(
+        lambda: list(gamification_service.get_leaderboard(limit=5))
+    )()
 
     data = []
     for profile in leaderboard:
@@ -908,12 +926,36 @@ async def get_course_material(request):
         'recursion': 'programming_basics/recursion.md',
         
         # Database Systems
-        'database_design': 'database_systems/design.md',
-        'sql_basics': 'database_systems/sql.md',
+        'database_design': 'database_systems/database_design.md',
+        'sql_basics': 'database_systems/sql_basics.md',
         'normalization': 'database_systems/normalization.md',
         'indexing': 'database_systems/indexing.md',
         'transactions': 'database_systems/transactions.md',
-        'acid_properties': 'database_systems/acid.md',
+        'acid_properties': 'database_systems/acid_properties.md',
+        'concurrency_control': 'database_systems/concurrency_control.md',
+        'nosql_databases': 'database_systems/nosql_databases.md',
+        'query_optimization': 'database_systems/query_optimization.md',
+        'relational_model': 'database_systems/relational_model.md',
+        'transaction_isolation_levels': 'database_systems/transaction_isolation_levels.md',
+        'b_trees_and_b_plus_trees': 'database_systems/b_trees_and_b_plus_trees.md',
+        'database_recovery_and_logging': 'database_systems/database_recovery_and_logging.md',
+        'joins_and_query_execution': 'database_systems/joins_and_query_execution.md',
+        
+        # Operating Systems
+        'process_management': 'operating_systems/process_management.md',
+        'threads': 'operating_systems/threads.md',
+        'cpu_scheduling': 'operating_systems/cpu_scheduling.md',
+        'deadlock': 'operating_systems/deadlock.md',
+        'memory_management': 'operating_systems/memory_management.md',
+        'virtual_memory': 'operating_systems/virtual_memory.md',
+        'paging': 'operating_systems/paging.md',
+        'segmentation': 'operating_systems/segmentation.md',
+        'file_systems': 'operating_systems/file_systems.md',
+        'disk_scheduling': 'operating_systems/disk_scheduling.md',
+        'process_synchronization': 'operating_systems/process_synchronization.md',
+        'inter_process_communication': 'operating_systems/inter_process_communication.md',
+        'system_calls_and_interrupts': 'operating_systems/system_calls_and_interrupts.md',
+        'page_replacement_algorithms': 'operating_systems/page_replacement_algorithms.md',
         
         # System Design
         'scalability': 'system_design/scalability.md',
@@ -1138,10 +1180,10 @@ def get_manual_reviews(request):
 @permission_classes([IsAuthenticated])
 def get_course_material(request):
     """
-    Get course material for a specific concept.
-    Generates a markdown summary via the LLM orchestrator.
+    Get course material for a specific concept or topic key (e.g. `indexing` or `database_systems/indexing`).
+    Resolves directly against all `.md` files in `data/course_materials/` via `course_catalog`.
     """
-    concept = request.GET.get('concept')
+    concept = request.GET.get('concept') or request.GET.get('topic')
     if not concept:
         return Response(
             {'error': 'Missing concept parameter'}, 
@@ -1149,107 +1191,21 @@ def get_course_material(request):
         )
         
     try:
-        # First, try to serve a local file to save API calls
-        import os
-        
-        # Hardcode the predefined map the frontend used to have or fallback to concept match
-        concept_to_path = {
-            # Data Structures
-            "arrays": "data_structures/arrays.md",
-            "hash_tables": "data_structures/hash_tables.md",
-            "trees": "data_structures/trees.md",
-            "binary_search_trees": "data_structures/binary_search_trees.md",
-            "heaps": "data_structures/heaps.md",
-            "graphs": "data_structures/graphs.md",
-            "tries": "data_structures/tries.md",
-            # Algorithms
-            "sorting_algorithms": "algorithms/sorting.md",
-            "searching_algorithms": "algorithms/searching.md",
-            "dynamic_programming": "algorithms/dynamic_programming.md",
-            "greedy_algorithms": "algorithms/greedy.md",
-            "divide_and_conquer": "algorithms/divide_and_conquer.md",
-            "backtracking": "algorithms/backtracking.md",
-            # Programming Basics
-            "variables": "programming_basics/variables.md",
-            "data_types": "programming_basics/data_types.md",
-            "operators": "programming_basics/operators.md",
-            "conditionals": "programming_basics/control_flow.md",
-            "loops": "programming_basics/loops.md",
-            "functions": "programming_basics/functions.md",
-            "scope": "programming_basics/scope.md",
-            "recursion": "programming_basics/recursion.md",
-            # Database Systems
-            "database_design": "database_systems/design.md",
-            "sql_basics": "database_systems/sql.md",
-            "normalization": "database_systems/normalization.md",
-            "indexing": "database_systems/indexing.md",
-            "transactions": "database_systems/transactions.md",
-            "acid_properties": "database_systems/acid.md",
-            # System Design
-            "scalability": "system_design/scalability.md",
-            "load_balancing": "system_design/load_balancing.md",
-            "caching": "system_design/caching.md",
-            "cdn": "system_design/cdn.md",
-            "microservices": "system_design/microservices.md",
-            "api_design": "system_design/api_design.md",
-            "rate_limiting": "system_design/rate_limiting.md",
-            "message_queues": "system_design/message_queues.md",
-            "distributed_systems": "system_design/distributed_systems.md",
-            "database_sharding": "system_design/database_sharding.md",
-            # Security
-            "authentication": "security/authentication.md",
-            "authorization": "security/authorization.md",
-            "encryption": "security/encryption.md",
-            "hashing": "security/hashing.md",
-            "jwt": "security/jwt.md",
-            "oauth": "security/oauth.md",
-            "ssl_tls": "security/ssl_tls.md",
-            "sql_injection": "security/sql_injection.md",
-            "xss": "security/xss.md",
-            "csrf": "security/csrf.md",
-            # Software Engineering
-            "solid_principles": "software_engineering/solid_principles.md",
-            "design_patterns": "software_engineering/design_patterns.md",
-            "testing": "software_engineering/testing.md",
-            "debugging": "software_engineering/debugging.md",
-            "code_review": "software_engineering/code_review.md",
-            "version_control": "software_engineering/version_control.md",
-            "documentation": "software_engineering/documentation.md",
-            "refactoring": "software_engineering/refactoring.md",
-            "agile": "software_engineering/agile.md",
-            "sdlc": "software_engineering/sdlc.md",
-            # Cloud Computing
-            "serverless": "cloud/serverless.md",
-            "lambda": "cloud/lambda.md",
-            "rds": "cloud/rds.md",
-            "cloudformation": "cloud/cloudformation.md",
-            "gcp_basics": "cloud/gcp.md",
-            "azure_basics": "cloud/azure.md",
-            # Computer Networks
-            "osi_model": "computer_networks/osi.md",
-            "tcp_ip": "computer_networks/tcp_ip.md",
-            "tcp_vs_udp": "computer_networks/tcp_udp.md",
-            "http_https": "computer_networks/http.md",
-            "dns": "computer_networks/dns.md",
-            "subnetting": "computer_networks/subnetting.md",
-            "vpc": "computer_networks/vpc.md",
-            "routing_algorithms": "computer_networks/routing.md",
-            "socket_programming": "computer_networks/sockets.md",
-            "network_security": "computer_networks/security.md",
-        }
-        
-        # Determine the relative file path to check
-        rel_path = concept_to_path.get(concept, f"{concept}.md")
-        # Assume course materials live somewhere like `data/course_materials/` relative to BASE_DIR
-        base_dir = getattr(settings, 'BASE_DIR', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        file_path = os.path.join(base_dir, 'data', 'course_materials', rel_path)
+        from tutor.data.course_catalog import resolve_material_path
+
+        file_path, rel_path = resolve_material_path(concept)
         
         # Check if the file exists locally
-        if os.path.exists(file_path):
+        if file_path and os.path.exists(file_path):
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
                     material = f.read()
-                    return Response({'content': material}, status=status.HTTP_200_OK)
+                    return Response({
+                        'content': material,
+                        'rel_path': rel_path,
+                        'topic_key': rel_path[:-3] if rel_path.endswith('.md') else rel_path,
+                        'source': 'local_md',
+                    }, status=status.HTTP_200_OK)
             except Exception as e:
                 logger.warning(f"Could not read local file {file_path}: {e}")
         
@@ -1268,19 +1224,65 @@ def get_course_material(request):
         material = async_to_sync(ai_service._call_llm)(
             prompt=prompt,
             system_prompt=system_prompt,
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-120b",
             temperature=0.5,
-            max_tokens=800
+            max_tokens=1200
         )
         
         if not material:
             raise Exception("LLM returned empty material")
-        return Response({'content': material}, status=status.HTTP_200_OK)
+        return Response({'content': material, 'source': 'llm_fallback'}, status=status.HTTP_200_OK)
     except Exception as e:
         logger.error(f"Error fetching course material for {concept}: {e}")
         # Return fallback text
         fallback = f"# {concept.replace('_', ' ').title()}\n\nSorry, the learning material for this concept is currently offline. Please try again later."
-        return Response({'content': fallback}, status=status.HTTP_200_OK)
+        return Response({'content': fallback, 'source': 'offline_fallback'}, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_course_catalog(request):
+    """
+    Returns grouped subjects, concepts linked to exact `.md` files, and
+    question counts per category so students can pick precise practice categories and notes.
+    """
+    from django.db.models import Count
+    from tutor.data.course_catalog import QUESTION_CATEGORIES, scan_course_materials
+
+    entries = scan_course_materials()
+    q_by_concept = dict(
+        Question.objects.values_list('concept').annotate(c=Count('id'))
+    )
+    q_by_cat = dict(
+        Question.objects.values_list('category').annotate(c=Count('id'))
+    )
+
+    subjects_map = {}
+    for e in entries:
+        subj = e['subject']
+        subjects_map.setdefault(subj, {
+            'id': subj,
+            'label': e['subject_label'],
+            'topics': [],
+        })
+        subjects_map[subj]['topics'].append({
+            'concept': e['concept'],
+            'topic_key': e['topic_key'],
+            'label': e['label'],
+            'rel_path': e['rel_path'],
+            'question_count': q_by_concept.get(e['concept'], 0),
+        })
+
+    categories = [
+        {**c, 'count': q_by_cat.get(c['id'], 0)}
+        for c in QUESTION_CATEGORIES
+    ]
+
+    return Response({
+        'categories': categories,
+        'subjects': list(subjects_map.values()),
+        'total_questions': Question.objects.count(),
+    }, status=status.HTTP_200_OK)
 
 
 # ── Voice Interview Pipeline v1 Endpoints ─────────────────────────────────────
@@ -1289,29 +1291,64 @@ from tutor.models import (
     TutorInterviewSession, Answer, SemanticEvaluation,
     VoiceEvaluation, StudentProfile, SurveyRecord, AuditLog, AsyncJob
 )
+import threading
 import uuid
-from tutor.tasks import process_evaluation_task
+from tutor.tasks import process_evaluation_task, run_inline_evaluation, _select_pack_questions
+
+
+def _get_or_create_student(user):
+    student = Student.objects.filter(user=user).first()
+    if student:
+        return student
+    cell, _ = PlacementCell.objects.get_or_create(
+        name="NeuroTutor Academy",
+        defaults={"domain": "neurotutor.ai", "is_active": True},
+    )
+    return Student.objects.create(
+        user=user,
+        college=cell,
+        roll_number=f"NT-{user.id:04d}",
+        cohort_year=2026,
+        branch="CS",
+    )
+
+
+def _serialize_queued_questions(session):
+    all_q = list(_select_pack_questions(session))
+    answers_by_qid = {}
+    for ans in Answer.objects.filter(session=session).prefetch_related('semantic_evaluations'):
+        sem = ans.semantic_evaluations.first()
+        answers_by_qid[ans.question_id] = {
+            "score": int(float(sem.score) * 10) if sem else None,
+            "summary": (sem.strengths or sem.feedback or "Evaluated by AI") if sem else "Response recorded",
+        }
+    return [
+        {
+            "id": q.id,
+            "text": q.question_text,
+            "category": q.category,
+            "difficulty": q.difficulty,
+            "bloom_level": q.bloom_level,
+            "completed": q.id in answers_by_qid,
+            "score": answers_by_qid[q.id]["score"] if q.id in answers_by_qid else None,
+            "summary": answers_by_qid[q.id]["summary"] if q.id in answers_by_qid else None,
+        }
+        for q in all_q
+    ]
+
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_interview_session(request):
     """
     POST /api/v1/interview/session/create/
-    Access: Student only.
     """
-    user = request.user
-    try:
-        student = Student.objects.get(user=user)
-    except Student.DoesNotExist:
-        return Response(
-            {"success": False, "error": {"code": "NOT_A_STUDENT", "message": "Only registered students can start interview sessions."}},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    student = _get_or_create_student(request.user)
 
     company_pack_id = request.data.get("company_pack_id")
     interview_type = request.data.get("interview_type", "technical")
 
-    company_pack = get_object_or_404(CompanyPack, id=company_pack_id, college=student.college)
+    company_pack = get_object_or_404(CompanyPack, id=company_pack_id, college=student.college, is_active=True)
 
     from django.db import transaction
     with transaction.atomic():
@@ -1333,10 +1370,16 @@ def create_interview_session(request):
         profile.total_sessions += 1
         profile.save(update_fields=["total_sessions", "updated_at"])
 
+    queued = _serialize_queued_questions(session)
+
     return Response({
         "session_id": session.id,
         "current_state": session.current_state,
         "status": session.status,
+        "company_name": company_pack.company_name,
+        "interview_type": session.interview_type,
+        "total_questions": len(queued),
+        "queued_questions": queued,
         "created_at": session.created_at.isoformat()
     }, status=status.HTTP_201_CREATED)
 
@@ -1415,34 +1458,141 @@ def submit_audio(request, session_id):
         progress=0
     )
 
-    # Verify background worker connection if not in eager testing mode
+    # Run inline background thread if Celery/Redis broker isn't actively running
+    use_celery = False
     try:
         from celery import current_app
-        if not getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False):
+        if not getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False) and str(getattr(settings, 'CELERY_BROKER_URL', '')).startswith('redis'):
             with current_app.connection() as conn:
                 conn.ensure_connection(max_retries=1)
-    except Exception as e:
-        logger.error(f"Celery broker/worker is unavailable: {e}")
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        return Response(
-            {"status": "service_unavailable", "message": "Background worker unavailable"},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE
-        )
+            use_celery = True
+    except Exception:
+        use_celery = False
 
-    # Dispatch Celery Task A (process_evaluation_task)
-    process_evaluation_task.delay(
-        session_id=session.id,
-        question_id=question.id,
-        audio_file_path=temp_path,
-        duration_seconds=duration_seconds,
-        job_id=job_uuid
-    )
+    if use_celery:
+        process_evaluation_task.delay(
+            session_id=session.id,
+            question_id=question.id,
+            audio_file_path=temp_path,
+            duration_seconds=duration_seconds,
+            job_id=job_uuid
+        )
+    else:
+        t = threading.Thread(
+            target=run_inline_evaluation,
+            kwargs={
+                "session_id": session.id,
+                "question_id": question.id,
+                "audio_file_path": temp_path,
+                "duration_seconds": duration_seconds,
+                "job_id": job_uuid,
+            },
+            daemon=True,
+        )
+        t.start()
 
     return Response({
         "task_id": job_uuid,
         "status": "processing"
     }, status=status.HTTP_202_ACCEPTED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def submit_text_answer(request, session_id):
+    """
+    POST /api/v1/interview/session/{id}/submit-text/
+    Allows submitting typed interview answers through the exact same real AI evaluator.
+    """
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+    if session.student.user != request.user:
+        return Response(
+            {"success": False, "error": {"code": "UNAUTHORIZED", "message": "Access Denied."}},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    question_id = request.data.get("question_id")
+    transcript_text = (request.data.get("transcript_text") or "").strip()
+    duration_seconds = float(request.data.get("duration_seconds") or 12.0)
+
+    if not question_id or not transcript_text:
+        return Response(
+            {"success": False, "error": {"code": "MISSING_FIELDS", "message": "question_id and transcript_text are required."}},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    question = get_object_or_404(TutorQuestion, id=question_id, company_pack=session.company_pack)
+    job_uuid = str(uuid.uuid4())
+    AsyncJob.objects.create(id=job_uuid, session=session, status="processing", progress=0)
+
+    t = threading.Thread(
+        target=run_inline_evaluation,
+        kwargs={
+            "session_id": session.id,
+            "question_id": question.id,
+            "transcript_text": transcript_text,
+            "duration_seconds": duration_seconds,
+            "job_id": job_uuid,
+        },
+        daemon=True,
+    )
+    t.start()
+
+    return Response({"task_id": job_uuid, "status": "processing"}, status=status.HTTP_202_ACCEPTED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def complete_interview_session(request, session_id):
+    """POST /api/v1/interview/session/{id}/complete/"""
+    session = get_object_or_404(TutorInterviewSession, id=session_id)
+    if session.student.user != request.user:
+        return Response({"error": "Access Denied."}, status=status.HTTP_403_FORBIDDEN)
+
+    answers = Answer.objects.filter(session=session)
+    if answers.exists():
+        semevals = SemanticEvaluation.objects.filter(answer__in=answers)
+        avg_sem = sum(float(se.score) for se in semevals) / semevals.count() if semevals.exists() else 0.0
+        session.session_score = round(avg_sem * 10.0, 2)
+    session.status = "completed" if answers.exists() else "abandoned"
+    session.current_state = "Completed" if answers.exists() else "Abandoned"
+    session.save()
+
+    return Response({
+        "session_id": session.id,
+        "status": session.status,
+        "answered_count": answers.count(),
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_interview_history(request):
+    """GET /api/v1/interview/history/ — student's real past mock interviews."""
+    student = _get_or_create_student(request.user)
+    sessions = (
+        TutorInterviewSession.objects
+        .filter(student=student)
+        .select_related('company_pack')
+        .order_by('-created_at')[:15]
+    )
+    items = []
+    for s in sessions:
+        ans_count = Answer.objects.filter(session=s).count()
+        total_q = _select_pack_questions(s).count() if s.company_pack else 0
+        semevals = SemanticEvaluation.objects.filter(answer__session=s)
+        avg_sem = sum(float(se.score) for se in semevals) / semevals.count() if semevals.exists() else None
+        items.append({
+            "id": s.id,
+            "company_name": s.company_pack.company_name if s.company_pack else "General",
+            "interview_type": s.interview_type,
+            "status": s.status,
+            "answered_count": ans_count,
+            "total_questions": total_q,
+            "score_pct": int(round(avg_sem * 10)) if avg_sem is not None else (int(float(s.session_score)) if s.session_score is not None else None),
+            "created_at": s.created_at.isoformat(),
+        })
+    return Response({"sessions": items}, status=status.HTTP_200_OK)
 
 
 @api_view(['GET'])
@@ -1470,6 +1620,11 @@ def get_task_status(request, task_id):
     if job.status == "completed" and job.result_payload:
         response_data["evaluation_id"] = job.result_payload.get("evaluation_id")
         response_data["next_question_id"] = job.result_payload.get("next_question_id")
+        response_data["acknowledgment"] = job.result_payload.get("acknowledgment")
+        response_data["question_text"] = job.result_payload.get("question_text")
+        response_data["response_type"] = job.result_payload.get("response_type")
+        response_data["audio_url"] = job.result_payload.get("audio_url")
+        response_data["depth_score"] = job.result_payload.get("depth_score")
     else:
         response_data["evaluation_id"] = None
         response_data["next_question_id"] = None
@@ -1492,7 +1647,7 @@ def get_session_status(request, session_id):
             status=status.HTTP_403_FORBIDDEN
         )
 
-    all_questions = TutorQuestion.objects.filter(company_pack=session.company_pack).order_by('id')
+    all_questions = TutorQuestion.objects.filter(company_pack=session.company_pack, is_active=True).order_by('id')
     total_questions = all_questions.count()
     
     answered_count = Answer.objects.filter(session=session).count()
@@ -1530,7 +1685,7 @@ def get_session_next_question(request, session_id):
             status=status.HTTP_403_FORBIDDEN
         )
 
-    all_questions = TutorQuestion.objects.filter(company_pack=session.company_pack).order_by('id')
+    all_questions = _select_pack_questions(session)
     answered_ids = Answer.objects.filter(session=session).values_list('question_id', flat=True)
     
     next_question = None
@@ -1545,29 +1700,32 @@ def get_session_next_question(request, session_id):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    output_filename = f"session_{session.id}_question_{next_question.id}.wav"
+    tts_voice = (os.getenv("GROQ_TTS_VOICE", "daniel").strip() or "daniel").lower()
+    output_filename = f"question_{next_question.id}_{tts_voice}.wav"
     audio_path = os.path.join(settings.MEDIA_ROOT, "questions", output_filename)
 
-    # Ensure TTS audio is pre-synthesized only if Piper is available on backend
+    # Ensure TTS audio is pre-synthesized and cached per question+voice
     from tutor.services.tts_service import tts_service
-    is_piper_active = tts_service.is_piper_available()
-    
-    if is_piper_active:
-        if not os.path.exists(audio_path):
-            tts_service.generate_speech(next_question.question_text, audio_path)
-        audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
-    else:
-        # Fallback to browser Speech Synthesis (frontend detects null audio_url)
-        audio_url = None
+    audio_url = None
+    if tts_service.is_tts_available():
+        if os.path.exists(audio_path) or tts_service.generate_real_speech(next_question.question_text, audio_path):
+            audio_url = f"{settings.MEDIA_URL}questions/{output_filename}"
 
     from tutor.services.timeline_planner import timeline_planner
     behavior_timeline = timeline_planner.generate_timeline(next_question.question_text)
 
+    queued = _serialize_queued_questions(session)
+
     return Response({
         "question_id": next_question.id,
         "question_text": next_question.question_text,
+        "category": next_question.category,
+        "difficulty": next_question.difficulty,
+        "bloom_level": next_question.bloom_level,
         "audio_url": audio_url,
-        "behavior_timeline": behavior_timeline
+        "behavior_timeline": behavior_timeline,
+        "total_questions": len(queued),
+        "queued_questions": queued,
     }, status=status.HTTP_200_OK)
 
 
@@ -1684,6 +1842,9 @@ def get_question_evaluation(request, session_id, qid):
     return Response({
         "semantic_score": int(float(semeval.score) * 10),
         "voice_score": int(float(voiceval.clarity_score) * 100) if voiceval.clarity_score is not None else None,
+        "pace_wpm": voiceval.pace_wpm,
+        "filler_words_count": voiceval.filler_words_count,
+        "transcript_text": answer.transcript_text,
         "strengths": [s.strip() for s in semeval.strengths.split(';') if s.strip()] if semeval.strengths else [],
         "weaknesses": [w.strip() for w in semeval.weaknesses.split(';') if w.strip()] if semeval.weaknesses else [],
         "missing_concepts": semeval.missing_concepts
@@ -2261,23 +2422,38 @@ def health_ready(request):
 def get_company_packs(request):
     """
     GET /api/v1/interview/packs/
+    Returns deduplicated active CompanyPacks with real DB question counts & category breakdowns.
     """
-    user = request.user
-    try:
-        student = Student.objects.get(user=user)
-    except Student.DoesNotExist:
-        return Response(
-            {"success": False, "error": {"code": "NOT_A_STUDENT", "message": "Only students can view company packs."}},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    from django.db.models import Count
+    student = _get_or_create_student(request.user)
 
-    packs = CompanyPack.objects.filter(college=student.college)
-    data = []
+    packs = (
+        CompanyPack.objects
+        .filter(college=student.college, is_active=True)
+        .order_by('company_name', '-version', '-id')
+    )
+
+    seen_names = {}
     for p in packs:
-        data.append({
-            "id": p.id,
-            "company_name": p.company_name,
-            "description": p.description,
-            "refresh_date": p.refresh_date.isoformat() if p.refresh_date else None
-        })
-    return Response(data, status=status.HTTP_200_OK)
+        key = p.company_name.strip().lower()
+        q_count = TutorQuestion.objects.filter(company_pack=p, is_active=True).count()
+        # Prefer pack with questions (or latest version if tied)
+        if key not in seen_names or (seen_names[key]["question_count"] == 0 and q_count > 0):
+            cats = dict(
+                TutorQuestion.objects
+                .filter(company_pack=p, is_active=True)
+                .values_list('category')
+                .annotate(c=Count('id'))
+            )
+            seen_names[key] = {
+                "id": p.id,
+                "company_name": p.company_name,
+                "description": p.description or f"Interview questions for {p.company_name}.",
+                "version": p.version,
+                "refresh_date": p.refresh_date.isoformat() if p.refresh_date else None,
+                "question_count": q_count,
+                "estimated_minutes": max(5, q_count * 4),
+                "categories": cats,
+            }
+
+    return Response(list(seen_names.values()), status=status.HTTP_200_OK)
