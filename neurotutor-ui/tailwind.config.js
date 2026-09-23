@@ -11,6 +11,8 @@ export default {
                 sans: ["Inter", "sans-serif"],
                 heading: ["Poppins", "sans-serif"],
                 mono: ["JetBrains Mono", "monospace"],
+                arcade: ["Chakra Petch", "sans-serif"],
+                pixel: ["Silkscreen", "monospace"],
             },
             colors: {
                 border: "hsl(var(--border))",
