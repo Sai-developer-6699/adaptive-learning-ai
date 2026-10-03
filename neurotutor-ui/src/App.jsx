@@ -22,6 +22,24 @@ import InterviewRoom from "./interview/pages/InterviewRoom";
 
 // ── Alumni Hub Module ──
 import AlumniConnect from "./alumni/pages/AlumniConnect";
+import AlumniPortal from "./alumni/pages/AlumniPortal";
+
+// ── Teacher / Faculty & Admin Portals ──
+import TeacherPortal from "./pages/teacher/TeacherPortal";
+import AdminConsole from "./pages/admin/AdminConsole";
+import SetupAccount from "./pages/auth/SetupAccount";
+
+const getHomeRoute = (user) => {
+  if (!user) return "/login";
+  if (user.is_superuser) return "/admin-console";
+  if (user.effective_role === "teacher" || user.role === "teacher" || user.is_staff) {
+    return "/teacher";
+  }
+  if (user.effective_role === "alumni" || user.role === "alumni") {
+    return "/mentor";
+  }
+  return "/dashboard";
+};
 
 // Protected Route Wrapper
 const ProtectedRoute = ({ children }) => {
@@ -33,12 +51,12 @@ const ProtectedRoute = ({ children }) => {
   return children;
 };
 
-// Public Route Wrapper (user logged in -> dashboard)
+// Public Route Wrapper (user logged in -> role home)
 const PublicRoute = ({ children }) => {
   const { user, loading } = useAuth();
 
   if (loading) return <div>Loading...</div>;
-  if (user) return <Navigate to="/dashboard" />;
+  if (user) return <Navigate to={getHomeRoute(user)} />;
 
   return children;
 };
@@ -65,6 +83,7 @@ function App() {
                 </PublicRoute>
               }
             />
+            <Route path="/setup-account" element={<SetupAccount />} />
             <Route path="/" element={<Landing />} />
 
             <Route
@@ -138,6 +157,31 @@ function App() {
               element={
                 <ProtectedRoute>
                   <AlumniConnect />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/mentor"
+              element={
+                <ProtectedRoute>
+                  <AlumniPortal />
+                </ProtectedRoute>
+              }
+            />
+            {/* ── Teacher / Faculty & Admin Portals ── */}
+            <Route
+              path="/teacher"
+              element={
+                <ProtectedRoute>
+                  <TeacherPortal />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin-console"
+              element={
+                <ProtectedRoute>
+                  <AdminConsole />
                 </ProtectedRoute>
               }
             />
