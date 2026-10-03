@@ -103,11 +103,19 @@ export const AuthProvider = ({ children }) => {
     return false;
   };
 
+  const setSession = (userObj, tokens) => {
+    if (tokens?.access) Cookies.set("access_token", tokens.access);
+    if (tokens?.refresh) Cookies.set("refresh_token", tokens.refresh);
+    setUser(userObj);
+    setSessionExpired(false);
+  };
+
   const value = {
     user,
     login,
     register,
     logout,
+    setSession,
     loading,
     sessionExpired,
     handleSessionExpired,

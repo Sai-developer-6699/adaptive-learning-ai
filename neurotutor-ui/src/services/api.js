@@ -73,6 +73,8 @@ api.interceptors.response.use(
 export const authAPI = {
   login: (credentials) => api.post("/auth/login/", credentials),
   register: (userData) => api.post("/auth/register/", userData),
+  inspectInvite: (token) => api.get(`/auth/invite/${encodeURIComponent(token)}/`),
+  acceptInvite: (payload) => api.post("/auth/invite/accept/", payload),
   logout: () => {
     const refresh = Cookies.get("refresh_token");
     return api.post("/auth/logout/", { refresh_token: refresh });
@@ -82,12 +84,21 @@ export const authAPI = {
 
 export const questionAPI = {
   submitAnswer: (data) => api.post("/submit-answer/", data),
-  // Adaptive: mastery-based next question (use this as primary)
-  getAdaptiveQuestion: (concept) =>
-    api.get("/mastery/next-question/", { params: concept ? { concept } : {} }),
+  // Adaptive: mastery-based next question (supports optional concept + category)
+  getAdaptiveQuestion: (concept, category) => {
+    const params = {};
+    if (concept) params.concept = concept;
+    if (category && category !== "all") params.category = category;
+    return api.get("/mastery/next-question/", { params });
+  },
   // Fallback when adaptive returns no question (e.g. all mastered)
-  getRandomQuestion: (concept) =>
-    api.get("/question/random/", { params: concept ? { concept } : {} }),
+  getRandomQuestion: (concept, category) => {
+    const params = {};
+    if (concept) params.concept = concept;
+    if (category && category !== "all") params.category = category;
+    return api.get("/question/random/", { params });
+  },
+  getCourseCatalog: () => api.get("/course/catalog/"),
   getQuestionById: (questionId) => api.get(`/question/id/${questionId}/`),
   getHint: (questionId) => api.get(`/question/hint/?question_id=${questionId}`),
   getExplanation: (questionId) =>
@@ -106,6 +117,92 @@ export const questionAPI = {
   getConceptMap: (concept) => api.get("/concept/map/", { params: { concept } }),
   // Generic get method for course materials and other endpoints
   get: (url) => api.get(url),
+};
+
+export const alumniAPI = {
+  getDirectory: () => api.get("/alumni/directory/"),
+  uploadResume: (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return api.post("/alumni/resume/", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
+  connect: (mentorId, note = "") =>
+    api.post("/alumni/connect/", { mentor_id: mentorId, note }),
+  cancelRequest: (connectionId) =>
+    api.post(`/alumni/connections/${connectionId}/cancel/`),
+  disconnect: (connectionId, by = "student") =>
+    api.post(`/alumni/connections/${connectionId}/disconnect/`, { by }),
+  getMessages: (connectionId) =>
+    api.get(`/alumni/connections/${connectionId}/messages/`),
+  sendMessage: (connectionId, body) =>
+    api.post(`/alumni/connections/${connectionId}/messages/`, { body }),
+  getTeacherRequests: () => api.get("/alumni/teacher/requests/"),
+  approveRequest: (connectionId) =>
+    api.post(`/alumni/teacher/requests/${connectionId}/approve/`),
+  rejectRequest: (connectionId) =>
+    api.post(`/alumni/teacher/requests/${connectionId}/reject/`),
+};
+
+export const mentorPortalAPI = {
+  getDashboard: () => api.get("/alumni/mentor/me/"),
+  updateProfile: (payload) => api.patch("/alumni/mentor/me/", payload),
+  setValidationStatus: (connId, validationStatus) =>
+    api.post(`/alumni/mentor/connections/${connId}/validation-status/`, {
+      validation_status: validationStatus,
+    }),
+  sendMentorReply: (connId, body) =>
+    api.post(`/alumni/connections/${connId}/messages/`, {
+      body,
+      sender_role: "alumni",
+      auto_reply: false,
+    }),
+  fetchResumeBlob: (connId) =>
+    api.get(`/alumni/mentor/connections/${connId}/resume/`, {
+      responseType: "blob",
+    }),
+  getSubmissions: () => api.get("/alumni/mentor/submissions/"),
+  createSubmission: (payload) => api.post("/alumni/mentor/submissions/", payload),
+};
+
+export const teacherAPI = {
+  getOverview: () => api.get("/teacher/overview/"),
+  getConnectionsBoard: () => api.get("/teacher/connections/"),
+  revokeConnection: (connId) => api.post(`/teacher/connections/${connId}/revoke/`),
+  getKnowledgeTopics: () => api.get("/teacher/knowledge/topics/"),
+  getKnowledgeMaterial: (topic) =>
+    api.get("/teacher/knowledge/material/", { params: topic ? { topic } : {} }),
+  saveKnowledgeMaterial: (payloadOrFormData, isMultipart = false) =>
+    api.post(
+      "/teacher/knowledge/material/",
+      payloadOrFormData,
+      isMultipart ? { headers: { "Content-Type": "multipart/form-data" } } : undefined
+    ),
+  getQuestionMetadata: () => api.get("/teacher/question-metadata/"),
+  getQuestions: (params = {}) => api.get("/teacher/questions/", { params }),
+  createQuestion: (payload) => api.post("/teacher/questions/", payload),
+  autoTagQuestion: (questionText) =>
+    api.post("/teacher/questions/auto-tag/", { question_text: questionText }),
+  getPacks: () => api.get("/teacher/packs/"),
+  createPack: (payload) => api.post("/teacher/packs/", payload),
+  addPackQuestion: (packId, payload) =>
+    api.post(`/teacher/packs/${packId}/questions/`, payload),
+  getSubmissions: () => api.get("/teacher/submissions/"),
+  decideSubmission: (subId, payload) =>
+    api.post(`/teacher/submissions/${subId}/decide/`, payload),
+  getRoster: () => api.get("/teacher/roster/"),
+  inviteMentor: (payload) => api.post("/teacher/roster/", payload),
+  updateMentor: (mentorId, payload) => api.patch(`/teacher/roster/${mentorId}/`, payload),
+  issueMentorInvite: (mentorId, email) =>
+    api.post(`/teacher/roster/${mentorId}/invite/`, email ? { email } : {}),
+};
+
+export const adminAPI = {
+  getSystemHealth: () => api.get("/v1/dashboard/admin/"),
+  getTeachers: () => api.get("/admin/teachers/"),
+  createTeacher: (payload) => api.post("/admin/teachers/", payload),
+  updateTeacher: (userId, payload) => api.patch(`/admin/teachers/${userId}/`, payload),
 };
 
 export default api;
