@@ -1,379 +1,508 @@
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { Link } from "react-router-dom";
-import { motion } from "framer-motion";
+import { motion as Motion } from "framer-motion";
+import LearningCurveQuestCard from "../components/LearningCurveQuestCard";
 
-// ── Animation helpers ──────────────────────────────────────────────────────
-const fadeUp = (delay = 0) => ({
-  initial: { opacity: 0, y: 30 },
-  whileInView: { opacity: 1, y: 0 },
-  viewport: { once: true },
-  transition: { duration: 0.6, delay, ease: "easeOut" },
-});
-
-// ── Data ───────────────────────────────────────────────────────────────────
-const FEATURES = [
-  {
-    icon: "🧠",
-    title: "Neuro-Adaptive AI",
-    desc: "Questions are dynamically matched to your Zone of Proximal Development — always challenging, never overwhelming.",
-    color: "from-cyan-500/20 to-blue-600/10",
-    border: "border-cyan-800/40",
-    glow: "shadow-[0_0_30px_rgba(0,243,255,0.08)]",
-  },
-  {
-    icon: "⏳",
-    title: "Spaced Repetition (SM-2)",
-    desc: "Reviews are scheduled at the exact moment you're about to forget — proven to improve retention by 4×.",
-    color: "from-purple-500/20 to-indigo-600/10",
-    border: "border-purple-800/40",
-    glow: "shadow-[0_0_30px_rgba(168,85,247,0.08)]",
-  },
-  {
-    icon: "💬",
-    title: "Socratic AI Tutor",
-    desc: "Never just told the answer. The AI guides you with questions, hints, and explanations tailored to your bloom level.",
-    color: "from-emerald-500/20 to-teal-600/10",
-    border: "border-emerald-800/40",
-    glow: "shadow-[0_0_30px_rgba(16,185,129,0.08)]",
-  },
-  {
-    icon: "🎮",
-    title: "Gamified Progress",
-    desc: "Earn XP, maintain daily streaks, and climb the leaderboard. Learning feels like a game, not a chore.",
-    color: "from-amber-500/20 to-orange-600/10",
-    border: "border-amber-800/40",
-    glow: "shadow-[0_0_30px_rgba(245,158,11,0.08)]",
-  },
-  {
-    icon: "📊",
-    title: "Bloom's Taxonomy Mastery",
-    desc: "Track your progress across all 6 cognitive levels — from Remember to Create — for every concept.",
-    color: "from-rose-500/20 to-pink-600/10",
-    border: "border-rose-800/40",
-    glow: "shadow-[0_0_30px_rgba(244,63,94,0.08)]",
-  },
-  {
-    icon: "🔍",
-    title: "Semantic Answer Grading",
-    desc: "Your answers are graded on conceptual understanding, not exact wording. Express yourself naturally.",
-    color: "from-sky-500/20 to-blue-600/10",
-    border: "border-sky-800/40",
-    glow: "shadow-[0_0_30px_rgba(14,165,233,0.08)]",
-  },
+const SUBJECTS = [
+  "APTITUDE",
+  "OPERATING SYSTEMS",
+  "NETWORKS",
+  "PYTHON",
+  "DATABASES",
+  "ALGORITHMS",
+  "SYSTEM DESIGN",
+  "MOCK INTERVIEWS",
 ];
 
-const STATS = [
-  { value: "6", label: "Bloom Levels", sub: "per concept" },
-  { value: "SM-2", label: "Algorithm", sub: "spaced repetition" },
-  { value: "4×", label: "Better Retention", sub: "vs passive reading" },
-  { value: "∞", label: "Questions", sub: "AI-generated" },
-];
-
-const HOW_IT_WORKS = [
-  {
-    step: "01",
-    title: "Answer Questions",
-    desc: "Tackle adaptive questions matched to your current mastery level.",
-  },
-  {
-    step: "02",
-    title: "Get AI Feedback",
-    desc: "Receive Socratic hints and semantic grading — not just right/wrong.",
-  },
-  {
-    step: "03",
-    title: "Track Mastery",
-    desc: "Watch your Bloom level progress across every concept in real time.",
-  },
-  {
-    step: "04",
-    title: "Review & Retain",
-    desc: "SM-2 schedules reviews before you forget. Knowledge sticks for life.",
-  },
-];
-
-// ── Animated counter ───────────────────────────────────────────────────────
-const AnimatedStat = ({ value, label, sub }) => (
-  <motion.div
-    {...fadeUp(0.1)}
-    className="text-center px-6 py-8 glass rounded-2xl border border-white/8 hover:border-white/15 transition-colors"
-  >
-    <div className="text-4xl sm:text-5xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-cyan-300 to-blue-400 font-heading mb-1">
-      {value}
-    </div>
-    <div className="text-white font-semibold text-sm uppercase tracking-wider">
-      {label}
-    </div>
-    <div className="text-gray-500 text-xs mt-0.5">{sub}</div>
-  </motion.div>
+const PixelNoviceIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-8 h-8" shapeRendering="crispEdges" aria-hidden="true">
+    <rect x="2" y="3" width="12" height="10" fill="#0D111E" />
+    <rect x="5" y="5" width="6" height="6" fill="#FFFFFF" />
+  </svg>
 );
 
-// ── Main Component ─────────────────────────────────────────────────────────
+const PixelScoutIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-8 h-8" shapeRendering="crispEdges" aria-hidden="true">
+    <rect x="7" y="1" width="4" height="3" fill="#0D111E" />
+    <rect x="5" y="4" width="5" height="3" fill="#0D111E" />
+    <rect x="3" y="7" width="10" height="2" fill="#0D111E" />
+    <rect x="6" y="9" width="5" height="3" fill="#0D111E" />
+    <rect x="5" y="12" width="4" height="3" fill="#0D111E" />
+  </svg>
+);
+
+const PixelKnightIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-8 h-8" shapeRendering="crispEdges" aria-hidden="true">
+    <rect x="2" y="2" width="12" height="7" fill="#162BF5" />
+    <rect x="3" y="9" width="10" height="3" fill="#162BF5" />
+    <rect x="5" y="12" width="6" height="2" fill="#162BF5" />
+    <rect x="7" y="14" width="2" height="1" fill="#162BF5" />
+    <rect x="4" y="4" width="2" height="3" fill="#FFFFFF" />
+    <rect x="10" y="4" width="2" height="3" fill="#FFFFFF" />
+    <rect x="7" y="8" width="2" height="2" fill="#FFFFFF" />
+  </svg>
+);
+
+const PixelSageIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-8 h-8" shapeRendering="crispEdges" aria-hidden="true">
+    <rect x="5" y="2" width="6" height="2" fill="#0D111E" />
+    <rect x="3" y="4" width="10" height="6" fill="#0D111E" />
+    <rect x="5" y="10" width="6" height="2" fill="#0D111E" />
+    <rect x="7" y="5" width="2" height="4" fill="#C9F61C" />
+    <rect x="6" y="6" width="4" height="2" fill="#C9F61C" />
+    <rect x="4" y="13" width="8" height="2" fill="#0D111E" />
+  </svg>
+);
+
+const PixelLegendIcon = () => (
+  <svg viewBox="0 0 16 16" className="w-8 h-8" shapeRendering="crispEdges" aria-hidden="true">
+    <rect x="2" y="4" width="2" height="4" fill="#C9F61C" />
+    <rect x="7" y="3" width="2" height="5" fill="#C9F61C" />
+    <rect x="12" y="4" width="2" height="4" fill="#C9F61C" />
+    <rect x="2" y="8" width="12" height="5" fill="#C9F61C" />
+  </svg>
+);
+
+const LEVELS = [
+  {
+    lvl: "LVL 1",
+    name: "NOVICE",
+    xp: "0 XP",
+    bg: "bg-white",
+    icon: <PixelNoviceIcon />,
+  },
+  {
+    lvl: "LVL 5",
+    name: "SCOUT",
+    xp: "500 XP",
+    bg: "bg-[#C9F61C]",
+    icon: <PixelScoutIcon />,
+  },
+  {
+    lvl: "LVL 10",
+    name: "KNIGHT",
+    xp: "2,000 XP",
+    bg: "bg-white",
+    icon: <PixelKnightIcon />,
+  },
+  {
+    lvl: "LVL 20",
+    name: "SAGE",
+    xp: "6,000 XP",
+    bg: "bg-[#C9F61C]",
+    icon: <PixelSageIcon />,
+  },
+  {
+    lvl: "LVL 50",
+    name: "LEGEND",
+    xp: "20,000 XP",
+    bg: "bg-white",
+    icon: <PixelLegendIcon />,
+  },
+];
+
+const QUEST_MOVES = [
+  {
+    num: "1",
+    title: "ANSWER",
+    desc: "Write answers in your own words.",
+  },
+  {
+    num: "2",
+    title: "GET GRADED",
+    desc: "AI feedback shows what you missed.",
+  },
+  {
+    num: "3",
+    title: "LEVEL UP",
+    desc: "Harder questions as you improve.",
+  },
+  {
+    num: "4",
+    title: "REVIEW",
+    desc: "Spaced reviews right before you forget.",
+  },
+];
+
+const LEADERBOARD_ROWS = [
+  { rank: 1, name: "Aarav", tier: "Sage", xp: "9,420 XP", isYou: false },
+  { rank: 2, name: "Meera", tier: "Knight", xp: "8,810 XP", isYou: false },
+  { rank: 3, name: "You", tier: "Knight", xp: "7,650 XP", isYou: true },
+  { rank: 4, name: "Kabir", tier: "Scout", xp: "6,200 XP", isYou: false },
+];
+
+const STREAK_DAYS = [
+  { label: "M", done: true },
+  { label: "T", done: true },
+  { label: "W", done: true },
+  { label: "T", done: true },
+  { label: "F", done: true },
+  { label: "S", done: true },
+  { label: "S", done: false },
+];
+
 const Landing = () => {
-  const [scrolled, setScrolled] = useState(false);
-
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", onScroll);
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
-
   return (
-    <div className="min-h-screen bg-background text-foreground font-sans relative overflow-hidden">
-      {/* ── Background ── */}
-      <div className="fixed inset-0 z-[-2] bg-[radial-gradient(ellipse_80%_50%_at_50%_-20%,rgba(0,243,255,0.08),transparent)]" />
-      <div className="fixed top-[15%] right-[5%]  w-[600px] h-[600px] bg-cyan-500/5   rounded-full blur-[140px] z-[-1]" />
-      <div className="fixed bottom-[10%] left-[5%] w-[500px] h-[500px] bg-purple-600/5 rounded-full blur-[120px] z-[-1]" />
-      <div className="fixed top-[60%] right-[20%] w-[300px] h-[300px] bg-blue-500/5   rounded-full blur-[100px] z-[-1]" />
-
+    <div className="min-h-screen bg-[#F2F3FA] text-[#0D111E] font-sans overflow-x-hidden">
       {/* ── Navbar ── */}
-      <nav
-        className={`sticky top-0 z-50 transition-all duration-300 ${scrolled ? "glass border-b border-white/8 shadow-lg shadow-black/20" : "bg-transparent"}`}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-18 items-center py-4">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 bg-gradient-to-br from-cyan-400 to-blue-600 rounded-xl flex items-center justify-center text-black font-black text-lg shadow-lg shadow-cyan-500/30">
-                N
-              </div>
-              <span className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400 font-heading tracking-tight">
-                NeuroTutor
-              </span>
+      <header className="sticky top-0 z-50 bg-white border-b-2 border-[#0D111E]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <Link to="/" className="flex items-center gap-3 group">
+            <div className="w-9 h-9 bg-[#C9F61C] border-2 border-[#0D111E] flex items-center justify-center shadow-[2px_2px_0_#0D111E] group-hover:translate-x-[-1px] group-hover:translate-y-[-1px] transition-transform">
+              <svg viewBox="0 0 16 16" className="w-5 h-5" shapeRendering="crispEdges" aria-hidden="true">
+                <rect x="4" y="2" width="8" height="2" fill="#162BF5" />
+                <rect x="2" y="4" width="12" height="6" fill="#162BF5" />
+                <rect x="4" y="10" width="8" height="2" fill="#162BF5" />
+                <rect x="5" y="12" width="6" height="2" fill="#162BF5" />
+                <rect x="7" y="4" width="2" height="6" fill="#C9F61C" />
+                <rect x="4" y="6" width="2" height="2" fill="#C9F61C" />
+                <rect x="10" y="6" width="2" height="2" fill="#C9F61C" />
+              </svg>
             </div>
-            <div className="flex items-center gap-3">
-              <Link
-                to="/login"
-                className="px-5 py-2 text-sm text-gray-400 hover:text-white font-medium transition-colors rounded-lg hover:bg-white/5"
-              >
-                Login
-              </Link>
-              <Link
-                to="/register"
-                className="px-5 py-2 text-sm bg-gradient-to-r from-cyan-500 to-blue-600 text-black font-bold rounded-xl shadow-[0_0_20px_rgba(0,243,255,0.3)] hover:shadow-[0_0_30px_rgba(0,243,255,0.5)] transition-all hover:-translate-y-0.5"
-              >
-                Get Started Free
-              </Link>
-            </div>
-          </div>
-        </div>
-      </nav>
-
-      {/* ── Hero ── */}
-      <section className="relative pt-28 pb-32 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto text-center">
-        <motion.div
-          initial={{ opacity: 0, y: 40 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8, ease: "easeOut" }}
-        >
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-xs font-bold uppercase tracking-widest mb-8">
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-            AI-Powered Mastery Learning
-          </div>
-
-          {/* Headline */}
-          <h1 className="text-5xl sm:text-7xl font-black text-white mb-6 tracking-tight leading-[1.05] font-heading">
-            Learn Smarter.
-            <br />
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-blue-400 to-purple-500">
-              Forget Nothing.
+            <span className="font-pixel text-sm sm:text-base tracking-wider text-[#0D111E]">
+              NEUROTUTOR
             </span>
-          </h1>
+          </Link>
 
-          <p className="text-lg sm:text-xl text-gray-400 max-w-2xl mx-auto mb-10 leading-relaxed">
-            NeuroTutor adapts to your knowledge gaps in real time, grades
-            answers semantically, and uses spaced repetition to make sure you
-            retain everything — forever.
-          </p>
-
-          {/* CTA Buttons */}
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Link
-              to="/register"
-              className="group inline-flex items-center justify-center gap-2 bg-gradient-to-r from-cyan-500 to-blue-600 text-black text-lg font-bold px-8 py-4 rounded-xl shadow-[0_0_40px_rgba(0,243,255,0.35)] hover:shadow-[0_0_60px_rgba(0,243,255,0.5)] transition-all hover:-translate-y-1"
+          <nav className="flex items-center gap-4 sm:gap-7">
+            <a
+              href="#levels"
+              className="hidden md:inline text-sm font-medium text-[#0D111E] hover:text-[#162BF5] transition-colors"
             >
-              Start Learning Free
-              <span className="group-hover:translate-x-1 transition-transform">
-                →
-              </span>
-            </Link>
+              Levels
+            </a>
+            <a
+              href="#quests"
+              className="hidden md:inline text-sm font-medium text-[#0D111E] hover:text-[#162BF5] transition-colors"
+            >
+              Quests
+            </a>
+            <a
+              href="#leaderboard"
+              className="hidden md:inline text-sm font-medium text-[#0D111E] hover:text-[#162BF5] transition-colors"
+            >
+              Leaderboard
+            </a>
             <Link
               to="/login"
-              className="inline-flex items-center justify-center gap-2 px-8 py-4 rounded-xl border border-white/10 bg-white/3 hover:bg-white/8 text-white font-medium transition-all hover:-translate-y-0.5"
+              className="text-sm font-semibold text-[#0D111E] hover:text-[#162BF5] transition-colors"
             >
-              Continue Learning
+              Login
             </Link>
-          </div>
-
-          {/* AI Interview CTA */}
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.5, ease: "easeOut" }}
-            className="mt-6 flex justify-center"
-          >
-            <Link
-              to="/interview"
-              className="group inline-flex items-center gap-3 px-6 py-3 rounded-xl border border-purple-500/25 bg-purple-500/5 hover:bg-purple-500/10 hover:border-purple-500/40 text-white/70 hover:text-white text-sm font-medium transition-all hover:-translate-y-0.5"
-            >
-              <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse flex-shrink-0" />
-              Try AI Interview — Practice with a live 3D interviewer
-              <span className="text-purple-400/70 group-hover:translate-x-1 transition-transform">→</span>
-            </Link>
-          </motion.div>
-        </motion.div>
-
-        {/* Hero visual — mock terminal/quiz card */}
-        <motion.div
-          initial={{ opacity: 0, y: 60, scale: 0.95 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 1, delay: 0.3, ease: "easeOut" }}
-          className="mt-20 max-w-2xl mx-auto"
-        >
-          <div className="glass rounded-2xl border border-white/10 overflow-hidden shadow-[0_40px_80px_rgba(0,0,0,0.5)]">
-            {/* Window chrome */}
-            <div className="flex items-center gap-2 px-4 py-3 bg-black/40 border-b border-white/5">
-              <div className="w-3 h-3 rounded-full bg-red-500/60" />
-              <div className="w-3 h-3 rounded-full bg-amber-500/60" />
-              <div className="w-3 h-3 rounded-full bg-green-500/60" />
-              <span className="ml-3 text-xs text-gray-600 font-mono">
-                neurotutor — quiz session
-              </span>
-            </div>
-            <div className="p-6 text-left space-y-4">
-              <div className="flex gap-2">
-                <span className="px-2 py-0.5 text-xs font-bold text-cyan-300 bg-cyan-950/50 border border-cyan-800 rounded-full">
-                  functions
-                </span>
-                <span className="px-2 py-0.5 text-xs font-bold text-purple-300 bg-purple-950/50 border border-purple-800 rounded-full">
-                  Apply
-                </span>
-              </div>
-              <p className="text-white font-semibold text-lg">
-                What is the difference between a parameter and an argument in
-                Python?
-              </p>
-              <div className="bg-black/40 border border-white/10 rounded-xl p-3 text-gray-400 text-sm font-mono">
-                A parameter is the variable in the function definition, while an
-                argument is the actual value passed when calling it.
-              </div>
-              <div className="flex items-start gap-3 bg-green-950/20 border-l-4 border-green-500/50 p-4 rounded-r-xl">
-                <span className="text-green-400 text-xl">✅</span>
-                <div>
-                  <p className="text-green-400 font-bold text-sm">
-                    Correct — Your answer accurately captures the distinction.
-                  </p>
-                  <p className="text-green-200/60 text-xs mt-1">
-                    +10 XP · Mastery: Apply → Analyze
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-      </section>
-
-      {/* ── Stats Bar ── */}
-      <section className="py-16 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {STATS.map((s, i) => (
-            <AnimatedStat key={i} {...s} />
-          ))}
-        </div>
-      </section>
-
-      {/* ── How It Works ── */}
-      <section className="py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto">
-        <motion.div {...fadeUp()} className="text-center mb-14">
-          <span className="text-xs font-bold uppercase tracking-widest text-cyan-500">
-            The Method
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-bold text-white mt-3 font-heading">
-            How NeuroTutor Works
-          </h2>
-        </motion.div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {HOW_IT_WORKS.map((step, i) => (
-            <motion.div key={i} {...fadeUp(i * 0.1)} className="relative">
-              {i < HOW_IT_WORKS.length - 1 && (
-                <div className="hidden lg:block absolute top-8 left-full w-full h-px bg-gradient-to-r from-white/10 to-transparent z-10" />
-              )}
-              <div className="glass p-6 rounded-2xl border border-white/8 hover:border-white/15 transition-all h-full">
-                <div className="text-3xl font-black text-white/10 font-heading mb-3">
-                  {step.step}
-                </div>
-                <h3 className="text-white font-bold mb-2">{step.title}</h3>
-                <p className="text-gray-500 text-sm leading-relaxed">
-                  {step.desc}
-                </p>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-      </section>
-
-      {/* ── Features Grid ── */}
-      <section className="py-20 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto">
-        <motion.div {...fadeUp()} className="text-center mb-14">
-          <span className="text-xs font-bold uppercase tracking-widest text-purple-400">
-            Features
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-bold text-white mt-3 font-heading">
-            Everything You Need to Master Any Subject
-          </h2>
-        </motion.div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {FEATURES.map((f, i) => (
-            <motion.div
-              key={i}
-              {...fadeUp(i * 0.08)}
-              className={`relative p-6 rounded-2xl border ${f.border} bg-gradient-to-br ${f.color} ${f.glow} hover:scale-[1.02] transition-transform cursor-default`}
-            >
-              <div className="text-3xl mb-4">{f.icon}</div>
-              <h3 className="text-white font-bold text-lg mb-2">{f.title}</h3>
-              <p className="text-gray-400 text-sm leading-relaxed">{f.desc}</p>
-            </motion.div>
-          ))}
-        </div>
-      </section>
-
-      {/* ── CTA Banner ── */}
-      <section className="py-24 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto text-center">
-        <motion.div
-          {...fadeUp()}
-          className="glass rounded-3xl border border-white/10 p-12 relative overflow-hidden shadow-[0_0_80px_rgba(0,243,255,0.06)]"
-        >
-          <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/5 via-transparent to-purple-500/5 z-0" />
-          <div className="relative z-10">
-            <h2 className="text-3xl sm:text-5xl font-black text-white mb-4 font-heading">
-              Ready to Learn Smarter?
-            </h2>
-            <p className="text-gray-400 text-lg mb-8 max-w-xl mx-auto">
-              Join NeuroTutor and start building knowledge that actually sticks.
-            </p>
             <Link
               to="/register"
-              className="inline-flex items-center gap-2 bg-gradient-to-r from-cyan-500 to-blue-600 text-black text-lg font-bold px-10 py-4 rounded-xl shadow-[0_0_40px_rgba(0,243,255,0.4)] hover:shadow-[0_0_60px_rgba(0,243,255,0.6)] transition-all hover:-translate-y-1"
+              className="bg-[#C9F61C] border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:shadow-[1px_1px_0_#0D111E] hover:translate-x-[2px] hover:translate-y-[2px] transition-all px-4 py-2 font-pixel text-[11px] sm:text-xs text-[#0D111E]"
             >
-              Get Started — It's Free
-              <span>→</span>
+              PLAY FREE
             </Link>
-          </div>
-        </motion.div>
+          </nav>
+        </div>
+      </header>
+
+      {/* ── Hero Section ── */}
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-12 pb-16 sm:pt-16 sm:pb-24">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8 items-center">
+          {/* Left Hero Copy */}
+          <Motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: "easeOut" }}
+            className="lg:col-span-6 space-y-6"
+          >
+            <div className="inline-block bg-[#0D111E] text-[#C9F61C] font-pixel text-[11px] px-3 py-1.5 tracking-wider">
+              PLAYER 1 READY
+            </div>
+
+            <h1 className="font-arcade font-bold text-5xl sm:text-6xl lg:text-[64px] leading-[0.98] tracking-tight text-[#0D111E] uppercase">
+              STUDY LIKE
+              <br />
+              IT&apos;S A{" "}
+              <span className="inline-block bg-[#162BF5] text-white px-3.5 py-1 mt-1">
+                GAME.
+              </span>
+            </h1>
+
+            <p className="text-base sm:text-lg text-[#4B5568] max-w-md leading-relaxed">
+              Answer questions, earn XP, climb levels and beat your forgetting
+              curve. NeuroTutor turns every topic into a quest you actually want
+              to finish.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <Link
+                to="/register"
+                className="bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E] hover:shadow-[2px_2px_0_#0D111E] hover:translate-x-[3px] hover:translate-y-[3px] transition-all px-7 py-3.5 font-pixel text-xs tracking-wider"
+              >
+                START QUEST
+              </Link>
+              <a
+                href="#quests"
+                className="bg-white text-[#0D111E] border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E] hover:shadow-[2px_2px_0_#0D111E] hover:translate-x-[3px] hover:translate-y-[3px] transition-all px-7 py-3.5 font-pixel text-xs tracking-wider"
+              >
+                HOW IT WORKS
+              </a>
+            </div>
+
+            <div className="pt-1 flex flex-wrap items-center gap-4 text-xs font-medium text-[#4B5568]">
+              <Link
+                to="/interview"
+                className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:bg-[#C9F61C] text-[#0D111E] font-pixel text-[10px] transition-colors"
+              >
+                <span className="w-2 h-2 bg-[#162BF5] inline-block animate-pulse" />
+                MOCK INTERVIEW WITH DANIEL →
+              </Link>
+            </div>
+          </Motion.div>
+
+          {/* Right Hero Animated Learning Curve */}
+          <Motion.div
+            initial={{ opacity: 0, y: 24 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55, delay: 0.12, ease: "easeOut" }}
+            className="lg:col-span-6"
+          >
+            <LearningCurveQuestCard />
+          </Motion.div>
+        </div>
       </section>
 
-      {/* ── Footer ── */}
-      <footer className="border-t border-white/5 py-8 px-4 text-center">
-        <div className="flex items-center justify-center gap-2 mb-2">
-          <div className="w-6 h-6 bg-gradient-to-br from-cyan-400 to-blue-600 rounded-lg flex items-center justify-center text-black font-black text-xs">
-            N
-          </div>
-          <span className="text-gray-500 text-sm font-medium">NeuroTutor</span>
+      {/* ── Lime Subject Marquee Ribbon ── */}
+      <div className="bg-[#C9F61C] border-y-2 border-[#0D111E] py-3 overflow-hidden">
+        <div className="flex w-max animate-marquee whitespace-nowrap">
+          {[...SUBJECTS, ...SUBJECTS].map((subject, i) => (
+            <span
+              key={i}
+              className="inline-flex items-center gap-5 mx-3 font-pixel text-xs text-[#0D111E] tracking-wider"
+            >
+              <span>{subject}</span>
+              <span aria-hidden="true">★</span>
+            </span>
+          ))}
         </div>
-        <p className="text-gray-700 text-xs">
-          Built for the AI Championship Cup · 2026
-        </p>
-      </footer>
+      </div>
+
+      {/* ── Five Levels Progression Section ── */}
+      <section id="levels" className="max-w-6xl mx-auto px-4 sm:px-6 py-20">
+        <Motion.div
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ duration: 0.45 }}
+          className="space-y-4 mb-12"
+        >
+          <div className="inline-block bg-[#0D111E] text-[#C9F61C] font-pixel text-[11px] px-3 py-1.5 tracking-wider">
+            PROGRESSION
+          </div>
+          <h2 className="font-arcade font-bold text-4xl sm:text-5xl leading-[1.02] tracking-tight text-[#0D111E] uppercase">
+            FIVE LEVELS FROM
+            <br />
+            NOVICE TO LEGEND
+          </h2>
+          <p className="text-[#4B5568] max-w-xl text-base">
+            Every correct answer earns XP. Higher levels unlock harder
+            questions and mock interviews.
+          </p>
+        </Motion.div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-5">
+          {LEVELS.map((item, idx) => (
+            <Motion.div
+              key={item.name}
+              initial={{ opacity: 0, y: 20 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.4, delay: idx * 0.07 }}
+              whileHover={{ y: -4 }}
+              className={`${item.bg} border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E] p-5 flex flex-col justify-between min-h-[180px] transition-shadow hover:shadow-[7px_7px_0_#0D111E]`}
+            >
+              <div className="mb-8">{item.icon}</div>
+              <div>
+                <div className="font-pixel text-[10px] text-[#0D111E]/75 tracking-wider mb-1">
+                  {item.lvl}
+                </div>
+                <div className="font-arcade font-bold text-xl text-[#0D111E] tracking-wide">
+                  {item.name}
+                </div>
+                <div className="text-xs text-[#0D111E]/70 font-medium mt-1">
+                  {item.xp}
+                </div>
+              </div>
+            </Motion.div>
+          ))}
+        </div>
+      </section>
+
+      {/* ── Dark Section: The Quest Loop ── */}
+      <section id="quests" className="bg-[#090B14] text-white py-20 border-y-2 border-[#0D111E]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <Motion.div
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.45 }}
+            className="space-y-4 mb-12"
+          >
+            <div className="inline-block bg-[#C9F61C] text-[#0D111E] font-pixel text-[11px] px-3 py-1.5 tracking-wider">
+              THE QUEST LOOP
+            </div>
+            <h2 className="font-arcade font-bold text-4xl sm:text-5xl leading-[1.02] tracking-tight text-white uppercase">
+              FOUR MOVES TO
+              <br />
+              MASTERY
+            </h2>
+            <p className="text-[#9CA3AF] max-w-xl text-base">
+              The same loop every session, tuned to what you keep forgetting.
+            </p>
+          </Motion.div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {QUEST_MOVES.map((step, idx) => (
+              <Motion.div
+                key={step.num}
+                initial={{ opacity: 0, y: 20 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true }}
+                transition={{ duration: 0.4, delay: idx * 0.08 }}
+                whileHover={{ y: -4 }}
+                className="bg-[#0B1028] border-2 border-[#1B2AF0] p-6 flex flex-col justify-between min-h-[185px] hover:border-[#C9F61C] transition-colors"
+              >
+                <div className="w-7 h-7 bg-[#C9F61C] text-[#0D111E] font-pixel text-xs flex items-center justify-center mb-6">
+                  {step.num}
+                </div>
+                <div>
+                  <h3 className="font-arcade font-bold text-xl text-white uppercase tracking-wide mb-2">
+                    {step.title}
+                  </h3>
+                  <p className="text-sm text-[#94A3B8] leading-relaxed">
+                    {step.desc}
+                  </p>
+                </div>
+              </Motion.div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ── Weekly Leaderboard & Daily Streak ── */}
+      <section id="leaderboard" className="max-w-6xl mx-auto px-4 sm:px-6 py-20">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          {/* Weekly Leaderboard Card */}
+          <Motion.div
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.45 }}
+            className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-6 sm:p-7"
+          >
+            <h3 className="font-arcade font-bold text-xl text-[#0D111E] uppercase tracking-wide mb-5">
+              WEEKLY LEADERBOARD
+            </h3>
+
+            <div className="divide-y divide-[#E2E6F2]">
+              {LEADERBOARD_ROWS.map((row) => (
+                <div
+                  key={row.rank}
+                  className={`flex items-center justify-between py-3 px-3 ${
+                    row.isYou
+                      ? "bg-[#C9F61C] border-2 border-[#0D111E] my-1 font-semibold"
+                      : ""
+                  }`}
+                >
+                  <div className="flex items-center gap-5">
+                    <span className="font-pixel text-xs text-[#0D111E] w-4">
+                      {row.rank}
+                    </span>
+                    <span className="text-sm sm:text-base text-[#0D111E]">
+                      {row.name}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <span className="bg-white border-2 border-[#0D111E] text-[#0D111E] text-xs font-semibold px-2.5 py-0.5">
+                      {row.tier}
+                    </span>
+                    <span className="text-sm font-bold text-[#0D111E] min-w-[72px] text-right">
+                      {row.xp}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Motion.div>
+
+          {/* Daily Streak Card */}
+          <Motion.div
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.45, delay: 0.08 }}
+            className="bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-6 sm:p-7 flex flex-col justify-between"
+          >
+            <div>
+              <h3 className="font-arcade font-bold text-xl text-white uppercase tracking-wide mb-3">
+                DAILY STREAK
+              </h3>
+              <div className="font-pixel text-3xl sm:text-4xl text-[#C9F61C] tracking-wider mb-6">
+                12 DAYS
+              </div>
+
+              <div className="grid grid-cols-7 gap-2.5 mb-6">
+                {STREAK_DAYS.map((day, idx) => (
+                  <Motion.div
+                    key={idx}
+                    whileHover={{ y: -2 }}
+                    className={`aspect-square flex items-center justify-center font-pixel text-xs ${
+                      day.done
+                        ? "bg-[#C9F61C] text-[#0D111E] border-2 border-[#0D111E]"
+                        : "bg-white text-[#0D111E] border-2 border-dashed border-[#C9F61C] animate-pulse"
+                    }`}
+                  >
+                    {day.label}
+                  </Motion.div>
+                ))}
+              </div>
+            </div>
+
+            <p className="text-sm text-white/90">
+              Keep it going to earn the Streak Shield badge.
+            </p>
+          </Motion.div>
+        </div>
+      </section>
+
+      {/* ── Bottom Lime CTA Section ── */}
+      <section className="bg-[#C9F61C] border-t-2 border-[#0D111E] py-20 px-4 text-center">
+        <Motion.div
+          initial={{ opacity: 0, y: 18 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ duration: 0.45 }}
+          className="max-w-3xl mx-auto space-y-5"
+        >
+          <h2 className="font-arcade font-bold text-4xl sm:text-5xl text-[#0D111E] uppercase tracking-tight">
+            READY, PLAYER ONE?
+          </h2>
+          <p className="text-base text-[#0D111E]/85">
+            Free to start. Your first quest takes five minutes.
+          </p>
+          <div className="pt-2 flex flex-col items-center gap-4">
+            <Link
+              to="/register"
+              className="bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E] hover:shadow-[2px_2px_0_#0D111E] hover:translate-x-[3px] hover:translate-y-[3px] transition-all px-8 py-4 font-pixel text-xs tracking-wider"
+            >
+              CREATE FREE ACCOUNT
+            </Link>
+            <div className="flex items-center gap-5 text-xs font-semibold text-[#0D111E]/80">
+              <Link to="/login" className="underline hover:text-[#162BF5]">
+                Already have an account? Login
+              </Link>
+              <span>·</span>
+              <Link to="/interview" className="underline hover:text-[#162BF5]">
+                Try AI Interviewer (Daniel)
+              </Link>
+            </div>
+          </div>
+        </Motion.div>
+      </section>
     </div>
   );
 };
