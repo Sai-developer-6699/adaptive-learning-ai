@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
 import { questionAPI } from "../services/api";
-import { useNavigate, useParams, Link } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams, Link } from "react-router-dom";
 import Cookies from "js-cookie";
 import MinimalQuiz from "../components/MinimalQuiz.jsx";
 import QuizSidebar from "../components/QuizSidebar.jsx";
@@ -14,14 +14,18 @@ import RelatedTopicsPanel from "../components/RelatedTopicsPanel.jsx";
 import SessionModal from "../components/SessionModal.jsx";
 import CelebrationDialog from "../components/CelebrationDialog.jsx";
 import DebugPanel from "../components/DebugPanel.jsx";
-import { motion, AnimatePresence } from "framer-motion";
-import { Brain, Target, X } from "lucide-react";
+import { motion as Motion, AnimatePresence } from "framer-motion";
+import { marked } from "marked";
+import { BookOpen, Brain, Target, X, Menu } from "lucide-react";
+import ArcadeNavbar from "../components/ArcadeNavbar.jsx";
 
 const MinimalDashboard = () => {
   const { user, logout, sessionExpired, handleSessionExpired, renewSession } =
     useAuth();
   const navigate = useNavigate();
   const { questionId } = useParams(); // For practice mode
+  const [searchParams] = useSearchParams();
+  const conceptParam = searchParams.get("concept");
 
   // Quiz state
   const [question, setQuestion] = useState(null);
@@ -66,7 +70,22 @@ const MinimalDashboard = () => {
   // Enhanced concept mapping states
   const [showConceptMap, setShowConceptMap] = useState(false);
   const [showAdaptivePath, setShowAdaptivePath] = useState(false);
-  const [activeConcept, setActiveConcept] = useState(null);
+  const [activeConcept, setActiveConcept] = useState(conceptParam || null);
+
+  useEffect(() => {
+    if (conceptParam) {
+      setActiveConcept(conceptParam);
+    }
+  }, [conceptParam]);
+  const [selectedCategory, setSelectedCategory] = useState("all");
+  const [courseCatalog, setCourseCatalog] = useState({ categories: [], subjects: [] });
+  const [studyModal, setStudyModal] = useState({
+    open: false,
+    title: "",
+    relPath: "",
+    html: "",
+    loading: false,
+  });
 
   // Phase 8 states
   const [difficultyRec, setDifficultyRec] = useState(null);
@@ -103,7 +122,7 @@ const MinimalDashboard = () => {
     // Fetch a question for the selected concept
     try {
       console.log("Calling getAdaptiveQuestion...");
-      const res = await questionAPI.getAdaptiveQuestion(concept);
+      const res = await questionAPI.getAdaptiveQuestion(concept, selectedCategory);
       console.log("Question for concept response:", res.data);
 
       if (res.data?.question) {
@@ -155,7 +174,7 @@ const MinimalDashboard = () => {
         res = await questionAPI.getQuestionById(questionId);
       } else {
         console.log(`Fetching adaptive question${activeConcept ? ` for ${activeConcept}` : ""}...`);
-        res = await questionAPI.getAdaptiveQuestion(activeConcept);
+        res = await questionAPI.getAdaptiveQuestion(activeConcept, selectedCategory);
       }
       console.log("Question response:", res.data);
 
@@ -207,7 +226,7 @@ const MinimalDashboard = () => {
       } else {
         console.log("No question found, trying random question...");
         // Try random question as fallback
-        const randomRes = await questionAPI.getRandomQuestion(activeConcept);
+        const randomRes = await questionAPI.getRandomQuestion(activeConcept, selectedCategory);
         console.log("Random question response:", randomRes.data);
 
         if (randomRes.data?.id || randomRes.data?.text) {
@@ -229,7 +248,7 @@ const MinimalDashboard = () => {
       // Try random question as fallback
       try {
         console.log("Trying random question as fallback...");
-        const randomRes = await questionAPI.getRandomQuestion(activeConcept);
+        const randomRes = await questionAPI.getRandomQuestion(activeConcept, selectedCategory);
         if (randomRes.data?.id || randomRes.data?.text) {
           setQuestion(randomRes.data);
           setPrerequisiteHint(randomRes.data.prerequisite_hint || "");
@@ -248,7 +267,49 @@ const MinimalDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [questionId, activeConcept]);
+  }, [questionId, activeConcept, selectedCategory]);
+
+  useEffect(() => {
+    questionAPI
+      .getCourseCatalog()
+      .then((res) => {
+        if (res.data) setCourseCatalog(res.data);
+      })
+      .catch((err) => console.error("Failed loading course catalog:", err));
+  }, []);
+
+  const handleOpenStudyMaterial = async (conceptOrTopic) => {
+    const target = conceptOrTopic || activeConcept || question?.material_topic || question?.concept;
+    if (!target) return;
+    setStudyModal({
+      open: true,
+      title: String(target).split("/").pop().replace(/_/g, " ").toUpperCase(),
+      relPath: "",
+      html: "",
+      loading: true,
+    });
+    try {
+      const res = await questionAPI.get(`/course/material/?concept=${encodeURIComponent(target)}`);
+      marked.setOptions({ gfm: true, breaks: true });
+      const parsedHtml = marked.parse(res.data?.content || "");
+      const safeHtml = String(parsedHtml).replace(/<\/script>/gi, "</scr" + "ipt>");
+      setStudyModal({
+        open: true,
+        title: String(target).split("/").pop().replace(/_/g, " ").toUpperCase(),
+        relPath: res.data?.rel_path || "",
+        html: safeHtml,
+        loading: false,
+      });
+    } catch {
+      setStudyModal({
+        open: true,
+        title: String(target).toUpperCase(),
+        relPath: "",
+        html: "<p>Unable to load markdown study material right now.</p>",
+        loading: false,
+      });
+    }
+  };
 
   // ── Load initial stats ────────────────────────────────────────────────────────
   const fetchStats = async () => {
@@ -728,97 +789,147 @@ const MinimalDashboard = () => {
   // ── Loading screen ───────────────────────────────────────────────────────
   if (loading && !question)
     return (
-      <div className="flex items-center justify-center h-screen bg-background">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
-          <p className="text-gray-500 text-sm">Loading your session…</p>
+      <div className="flex items-center justify-center h-screen bg-[#F2F3FA]">
+        <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-8 flex flex-col items-center gap-4">
+          <div className="w-10 h-10 border-4 border-[#162BF5] border-t-[#C9F61C] rounded-full animate-spin" />
+          <p className="font-pixel text-xs text-[#0D111E]">LOADING QUEST SESSION…</p>
         </div>
       </div>
     );
 
+  const dailyProgress = userData?.daily_goal_progress ?? 0;
+  const dailyTarget = userData?.daily_goal_target ?? 5;
+  const conceptLabel = (question?.concept || activeConcept || "GENERAL").replace(/_/g, " ").toUpperCase();
+  const activeStep = Math.min(4, Math.max(1, dailyProgress + 1));
+
   return (
-    <div className="min-h-screen bg-background text-foreground font-sans relative">
-      {/* Background glows */}
-      <div className="fixed inset-0 z-[-1] pointer-events-none">
-        <div className="absolute top-[10%] right-[5%] w-[500px] h-[500px] bg-cyan-500/4 rounded-full blur-[130px]" />
-        <div className="absolute bottom-[10%] left-[5%] w-[400px] h-[400px] bg-purple-600/4 rounded-full blur-[110px]" />
+    <div className="min-h-screen bg-[#F2F3FA] text-[#0D111E] font-sans relative">
+      {/* Shared Neo-Brutalist Navbar */}
+      <ArcadeNavbar
+        activeTab="learn"
+        user={user}
+        xp={userData?.xp ?? 0}
+        onLogout={logout}
+        rightExtra={
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            title="Open detailed stats sidebar"
+            className="p-2 bg-white border-2 border-[#0D111E] shadow-[2px_2px_0_#0D111E] hover:bg-[#F2F3FA] text-[#0D111E] transition-colors"
+          >
+            <Menu className="w-3.5 h-3.5" />
+          </button>
+        }
+      />
+
+      {/* Sub-header Bar: World/Question + Mind Map / Learning Path */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <span className="bg-[#0D111E] text-white font-pixel text-[10px] px-2.5 py-1 tracking-wider">
+            WORLD 1 · {conceptLabel}
+          </span>
+          <span className="font-pixel text-[11px] text-[#4B5568]">
+            {questionMode === "practice"
+              ? `PRACTICE #${question?.id || ""}`
+              : `QUESTION ${String(Math.min(dailyProgress + 1, dailyTarget)).padStart(2, "0")} / ${String(dailyTarget).padStart(2, "0")}`}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleOpenStudyMaterial(activeConcept || question?.material_topic || question?.concept)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:bg-[#1020c9] font-pixel text-[10px] transition-colors"
+          >
+            <BookOpen size={14} />
+            <span>STUDY NOTES (.MD)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowConceptMap(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:bg-[#C9F61C] text-[#0D111E] font-pixel text-[10px] transition-colors"
+          >
+            <Brain size={14} />
+            <span>MIND MAP</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdaptivePath(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:bg-[#C9F61C] text-[#0D111E] font-pixel text-[10px] transition-colors"
+          >
+            <Target size={14} />
+            <span>LEARNING PATH</span>
+          </button>
+        </div>
       </div>
 
-      {/* Simplified Navbar */}
-      <nav className="glass sticky top-0 z-50 border-b border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            {/* Logo */}
-            <Link
-              to="/"
-              className="flex items-center gap-2.5 hover:opacity-80 transition-opacity"
-            >
-              <div className="w-7 h-7 bg-gradient-to-br from-cyan-400 to-blue-600 rounded-lg flex items-center justify-center text-black font-black text-sm shadow-lg shadow-cyan-500/20">
-                N
-              </div>
-              <span className="text-lg font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400">
-                NeuroTutor
-              </span>
-            </Link>
-
-            {/* Right side */}
-            <div className="flex items-center gap-3">
-              {/* Learning Tools */}
+      {/* Category & Topic (.md Linked) Practice Filter Bar */}
+      {!questionId && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-2 pb-1">
+          <div className="bg-white border-2 border-[#0D111E] shadow-[4px_4px_0_#0D111E] p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                onClick={() => setShowConceptMap(true)}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-medium transition-all"
+                type="button"
+                onClick={() => setSelectedCategory("all")}
+                className={`px-2.5 py-1 border-2 border-[#0D111E] font-pixel text-[9px] ${
+                  selectedCategory === "all"
+                    ? "bg-[#C9F61C] text-[#0D111E]"
+                    : "bg-white text-[#4B5568] hover:bg-[#F2F3FA]"
+                }`}
               >
-                <Brain size={16} />
-                <span className="hidden sm:inline">Mind Map</span>
+                ALL CATEGORIES
               </button>
-              <button
-                onClick={() => setShowAdaptivePath(true)}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-medium transition-all"
-              >
-                <Target size={16} />
-                <span className="hidden sm:inline">Learning Path</span>
-              </button>
-
-              {/* Sidebar Toggle */}
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="p-2 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 text-gray-400 hover:text-white transition-all"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M3 12h18M3 6h18M3 18h18"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
-
-              {/* User menu */}
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-gray-300 hidden sm:block">
-                  {user?.name}
-                </span>
+              {(courseCatalog.categories || []).map((cat) => (
                 <button
-                  onClick={() => {
-                    logout();
-                    navigate("/login");
-                  }}
-                  className="text-xs text-gray-600 hover:text-gray-400 transition-colors px-2 py-1 rounded hover:bg-white/5"
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`px-2.5 py-1 border-2 border-[#0D111E] font-pixel text-[9px] uppercase ${
+                    selectedCategory === cat.id
+                      ? "bg-[#162BF5] text-white"
+                      : "bg-white text-[#0D111E] hover:bg-[#F2F3FA]"
+                  }`}
                 >
-                  Logout
+                  {cat.id.replace(/_/g, " ")} ({cat.count})
                 </button>
-              </div>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={activeConcept || ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) {
+                    setActiveConcept(null);
+                  } else {
+                    handleConceptSelect(val);
+                  }
+                }}
+                className="px-3 py-1.5 border-2 border-[#0D111E] bg-[#F4F6FD] text-xs font-mono focus:outline-none max-w-[260px]"
+              >
+                <option value="">All Topics (Adaptive Weakest)</option>
+                {(courseCatalog.subjects || []).map((subj) => (
+                  <optgroup key={subj.id} label={subj.label}>
+                    {subj.topics.map((t) => (
+                      <option key={t.topic_key} value={t.concept}>
+                        {t.label}
+                        {t.question_count > 0 ? ` (${t.question_count} Qs)` : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
             </div>
           </div>
         </div>
-      </nav>
+      )}
 
-      {/* Main Content - Centered Quiz with Collapsible Metrics */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] xl:grid-cols-[1fr_320px] gap-4 lg:gap-6">
-          {/* Main Quiz Area - Centered */}
-          <div className="min-w-0 space-y-4 lg:space-y-6">
+      {/* Main Content - 2-Column Quest Layout */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6 items-start">
+          {/* Main Quiz Area */}
+          <div className="min-w-0 space-y-6">
             <MinimalQuiz
               question={question}
               answer={answer}
@@ -861,90 +972,162 @@ const MinimalDashboard = () => {
                 currentConcept={question?.concept}
                 conceptMap={conceptMap}
                 onTopicSelect={handleConceptSelect}
-                className="mt-6"
+                className="mt-4"
               />
             )}
           </div>
 
-          {/* Right Sidebar - Quick Stats */}
+          {/* Right Sidebar */}
           <div className="space-y-6">
-            {/* User Stats Card */}
-            {userData && (
-              <div className="glass p-6 rounded-xl border border-white/10">
-                <h3 className="text-lg font-semibold text-white mb-4">
-                  Your Progress
+            {/* YOUR PROGRESS Card */}
+            <div className="bg-white p-5 border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E]">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-arcade font-bold text-lg uppercase text-[#0D111E]">
+                  YOUR PROGRESS
                 </h3>
-                <div className="space-y-4">
-                  <div className="text-center">
-                    <div className="text-3xl font-bold text-cyan-400">
-                      {userData.xp || 0}
-                    </div>
-                    <div className="text-sm text-gray-400">Total XP</div>
+                <span className="bg-[#C9F61C] border border-[#0D111E] font-pixel text-[10px] px-2 py-0.5 text-[#0D111E]">
+                  LVL {userData?.level || 1}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 mb-5">
+                <div className="bg-[#F4F6FD] border-2 border-[#0D111E] p-3">
+                  <div className="font-arcade font-bold text-2xl text-[#162BF5] tabular-nums">
+                    {Number(userData?.xp || 0).toLocaleString()}
                   </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="text-center">
-                      <div className="text-xl font-bold text-orange-400">
-                        {userData.streak_days || 0}
-                      </div>
-                      <div className="text-xs text-gray-400">Day Streak</div>
-                    </div>
-                    <div className="text-center">
-                      <div className="text-xl font-bold text-green-400">
-                        {userData.level || 1}
-                      </div>
-                      <div className="text-xs text-gray-400">Level</div>
-                    </div>
+                  <div className="font-pixel text-[9px] text-[#4B5568] mt-1">
+                    TOTAL XP
                   </div>
-                  <div className="text-center">
-                    <div className="text-lg font-bold text-purple-400">
-                      {userData.daily_goal_progress || 0}/5
-                    </div>
-                    <div className="text-sm text-gray-400">Daily Goal</div>
+                </div>
+                <div className="bg-[#F4F6FD] border-2 border-[#0D111E] p-3">
+                  <div className="font-arcade font-bold text-2xl text-[#0D111E] tabular-nums">
+                    {userData?.streak_days || 0}
+                  </div>
+                  <div className="font-pixel text-[9px] text-[#4B5568] mt-1">
+                    DAY STREAK
                   </div>
                 </div>
               </div>
-            )}
+
+              <div>
+                <div className="flex items-center justify-between font-pixel text-[10px] text-[#0D111E] mb-2">
+                  <span>DAILY GOAL</span>
+                  <span>
+                    {dailyProgress} / {dailyTarget}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {Array.from({ length: dailyTarget }).map((_, idx) => {
+                    const filled = idx < dailyProgress;
+                    return (
+                      <div
+                        key={idx}
+                        className={`h-3 border-2 border-[#0D111E] ${
+                          filled ? "bg-[#C9F61C]" : "bg-[#F4F6FD]"
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Cobalt QUEST PATH Card */}
+            <div className="bg-[#162BF5] text-white p-5 border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E]">
+              <div className="flex items-center justify-between gap-2 mb-5">
+                <span className="font-pixel text-[9px] text-white tracking-wider truncate">
+                  QUEST PATH · {conceptLabel}
+                </span>
+                <span className="font-pixel text-[9px] text-[#C9F61C] whitespace-nowrap">
+                  NEXT: INTERVIEW
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between mb-5 px-1">
+                {[1, 2, 3, 4].map((stepNum, i) => {
+                  const isDone = stepNum < activeStep;
+                  const isCurrent = stepNum === activeStep;
+                  return (
+                    <React.Fragment key={stepNum}>
+                      <div
+                        className={`w-8 h-8 flex items-center justify-center border-2 border-[#0D111E] font-pixel text-xs ${
+                          isDone || isCurrent
+                            ? isCurrent
+                              ? "bg-white text-[#0D111E]"
+                              : "bg-[#C9F61C] text-[#0D111E]"
+                            : "bg-[#0E1ED6] text-white/80"
+                        }`}
+                      >
+                        {stepNum}
+                      </div>
+                      {i < 3 && (
+                        <div
+                          className={`h-1 flex-1 mx-1 ${
+                            stepNum < activeStep ? "bg-[#C9F61C]" : "bg-white/40"
+                          }`}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate("/interview")}
+                className="w-full py-2.5 bg-[#C9F61C] text-[#0D111E] border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:shadow-[1px_1px_0_#0D111E] hover:translate-x-[2px] hover:translate-y-[2px] transition-all font-pixel text-[10px] tracking-wider"
+              >
+                PROCEED TO AI INTERVIEW →
+              </button>
+            </div>
 
             {/* Review Queue */}
             {reviewStats && reviewStats.due_today > 0 && (
-              <div className="glass p-6 rounded-xl border border-amber-800/50 bg-amber-950/20">
-                <h3 className="text-lg font-semibold text-amber-400 mb-4">
-                  Review Due
+              <div className="bg-white p-5 border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E]">
+                <h3 className="font-arcade font-bold text-lg text-[#0D111E] uppercase mb-2">
+                  REVIEW DUE
                 </h3>
-                <div className="text-center">
-                  <div className="text-3xl font-bold text-white mb-2">
+                <div className="flex items-baseline gap-2 mb-3">
+                  <span className="font-arcade font-bold text-3xl text-[#162BF5]">
                     {reviewStats.due_today}
-                  </div>
-                  <p className="text-sm text-amber-600">
-                    questions need review
-                  </p>
-                  <button
-                    onClick={() => navigate("/review")}
-                    className="mt-4 w-full px-4 py-2 bg-amber-500/20 border border-amber-500/30 rounded-lg text-amber-400 hover:bg-amber-500/30 transition-all"
-                  >
-                    Start Review
-                  </button>
+                  </span>
+                  <span className="text-xs text-[#4B5568]">
+                    questions ready for SM-2 review
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/review")}
+                  className="w-full py-2 bg-[#0D111E] text-[#C9F61C] border-2 border-[#0D111E] font-pixel text-[10px] hover:bg-[#162BF5] hover:text-white transition-colors"
+                >
+                  START REVIEW →
+                </button>
               </div>
             )}
 
             {/* Agent Activity */}
             {agentLatencies && (
-              <div className="glass p-6 rounded-xl border border-white/10">
-                <h3 className="text-lg font-semibold text-white mb-4">
-                  Agent Activity
+              <div className="bg-white p-5 border-2 border-[#0D111E] shadow-[5px_5px_0_#0D111E]">
+                <h3 className="font-arcade font-bold text-base uppercase text-[#0D111E] mb-3">
+                  AGENT ACTIVITY
                 </h3>
                 <div className="space-y-2">
                   {Object.entries(agentLatencies).map(([agent, latency]) => (
                     <div
                       key={agent}
-                      className="flex justify-between items-center text-sm"
+                      className="flex justify-between items-center text-xs border-b border-[#E5E8F4] pb-1.5"
                     >
-                      <span className="text-gray-400 capitalize">
+                      <span className="text-[#4B5568] font-medium capitalize">
                         {agent.replace("Agent", "")}
                       </span>
                       <span
-                        className={`font-mono ${latency < 500 ? "text-green-400" : latency < 1000 ? "text-yellow-400" : "text-red-400"}`}
+                        className={`font-mono font-bold ${
+                          latency < 500
+                            ? "text-[#15803D]"
+                            : latency < 1000
+                              ? "text-[#B45309]"
+                              : "text-[#B91C1C]"
+                        }`}
                       >
                         {latency}ms
                       </span>
@@ -1036,17 +1219,17 @@ const MinimalDashboard = () => {
       {/* Adaptive Learning Path Modal */}
       <AnimatePresence>
         {showAdaptivePath && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
+          <Motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.9 }}
+            exit={{ opacity: 0, scale: 0.96 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
           >
-            <motion.div
-              initial={{ opacity: 0, y: 40 }}
+            <Motion.div
+              initial={{ opacity: 0, y: 24 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ type: "spring", damping: 25, stiffness: 200 }}
-              className="relative w-full max-w-6xl mx-auto h-[90vh] my-auto bg-gray-900 border border-gray-700 rounded-2xl shadow-2xl overflow-hidden"
+              className="relative w-full max-w-6xl mx-auto h-[90vh] my-auto bg-gray-900 border-2 border-[#0D111E] shadow-2xl overflow-hidden"
             >
               {/* Header */}
               <div className="flex items-center justify-between p-6 border-b border-gray-700">
@@ -1078,13 +1261,52 @@ const MinimalDashboard = () => {
                   conceptMap={conceptMap}
                   masteryData={masteryData?.mapping || {}}
                   userProgress={userData?.progress || {}}
-                  onConceptSelect={onConceptSelect}
+                  onConceptSelect={handleConceptSelect}
                 />
               </div>
-            </motion.div>
-          </motion.div>
+            </Motion.div>
+          </Motion.div>
         )}
       </AnimatePresence>
+
+      {/* Connected Course Material (.md) Reader Modal */}
+      {studyModal.open && (
+        <div className="fixed inset-0 z-50 bg-[#0D111E]/70 flex items-center justify-center p-4">
+          <div className="bg-white border-2 border-[#0D111E] shadow-[8px_8px_0_#0D111E] w-full max-w-3xl max-h-[88vh] flex flex-col">
+            <div className="bg-[#C9F61C] border-b-2 border-[#0D111E] px-5 py-3.5 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-arcade font-bold text-lg text-[#0D111E]">
+                  {studyModal.title} · STUDY NOTES
+                </h3>
+                {studyModal.relPath && (
+                  <p className="font-mono text-[11px] text-[#0D111E]/80">
+                    Connected source: data/course_materials/{studyModal.relPath}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStudyModal((prev) => ({ ...prev, open: false }))}
+                className="p-1.5 border-2 border-[#0D111E] bg-white hover:bg-[#FEE2E2]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto bg-white">
+              {studyModal.loading ? (
+                <div className="text-center font-pixel text-xs text-[#4B5568] py-10">
+                  LOADING COURSE MATERIAL...
+                </div>
+              ) : (
+                <div
+                  className="prose prose-sm max-w-none text-[#0D111E]"
+                  dangerouslySetInnerHTML={{ __html: studyModal.html }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
