@@ -1,10 +1,8 @@
 import { create } from "zustand";
 import { interviewAPI } from "../services/interviewAPI";
-import { MOCK_QUESTIONS } from "../mock/mockData";
 
 /**
- * Zustand Store for Interview State.
- * Bridges mock mode and real API integration.
+ * Zustand Store for AI Interview Room (100% Backend-Connected).
  */
 const useInterviewStore = create((set, get) => ({
   // ── Session State ────────────────────────────────────────────────
@@ -26,119 +24,353 @@ const useInterviewStore = create((set, get) => ({
 
   // ── UI States ───────────────────────────────────────────────────
   isMuted: false,
+  isCameraOn: false,
   isPanelOpen: true,
   isInterviewEnded: false,
   isHandsFree: false,
+  warningMessage: null,
+  sessionStartedAt: null,
+  transcriptEntries: [],
+  liveSignals: { clarity: null, paceWpm: null, fillerCount: null },
 
   // ── Conversational & WebSocket State ─────────────────────────────
-  acknowledgmentText: null,      // "That's an interesting approach..."
-  isAcknowledging: false,        // true while acknowledgment speech is playing
-  responseType: "next",          // probe | next | complete
-  webSocketSend: null,           // WebSocket sender callback
-  onNextQuestionReady: null,     // Callback when next question is received
-  onThinkingDelta: null,         // Callback for thought deltas
-  onAudioTextChunk: null,        // Callback for text tokens
+  acknowledgmentText: null,
+  isAcknowledging: false,
+  responseType: "next",
+  webSocketSend: null,
+  onNextQuestionReady: null,
+  onThinkingDelta: null,
+  onAudioTextChunk: null,
 
   registerWebSocketSend: (sendFn) => set({ webSocketSend: sendFn }),
 
-  // ── Audio Levels ────────────────────────────────────────────────
-  audioLevel: 0, // 0–1 value used to animate waveform + hologram size
-  isRealAPIActive: false, // flag set when backend successfully connects
-  avatarLoadStatus: "success", // loading | success | error
+  // ── Audio Levels & Lip-Sync ─────────────────────────────────────
+  audioLevel: 0,
+  speechPlayback: null,
+  isRealAPIActive: false,
+  avatarLoadStatus: "loading",
 
   setAvatarLoadStatus: (status) => set({ avatarLoadStatus: status }),
-  qualityPreset: "ultra", // ultra | high | medium
-  setQualityPreset: (preset) => set({ qualityPreset: preset }),
-
-  // ── Actions ─────────────────────────────────────────────────────
-  toggleHandsFree: () => set((s) => ({ isHandsFree: !s.isHandsFree })),
-  startSession: async (type, companyName, packId = null) => {
-    set({ voiceState: "thinking", sessionStatus: "active", company: companyName, interviewType: type });
-
-
-    try {
-      // 1. Try to hit the backend API to create a session
-      // If packId is missing, default to Google (id: 1) or General (id: 4)
-      const targetPackId = packId || (companyName === "Google" ? 1 : companyName === "Microsoft" ? 2 : companyName === "Amazon" ? 3 : 4);
-      
-      const res = await interviewAPI.createSession(targetPackId, type);
-      const backendSessionId = res.data.session_id;
-
-      // 2. Fetch the first question from backend
-      const qRes = await interviewAPI.getNextQuestion(backendSessionId);
-      
-      const firstQuestion = {
-        id: qRes.data.question_id,
-        text: qRes.data.question_text,
-        audio_url: qRes.data.audio_url,
-        behavior_timeline: qRes.data.behavior_timeline,
-        completed: false,
-        summary: null,
-      };
-
-      set({
-        sessionId: backendSessionId,
-        isRealAPIActive: true,
-        questions: [firstQuestion],
-        currentQuestionIndex: 0,
-        currentQuestionId: qRes.data.question_id,
-        currentQuestionAudioUrl: qRes.data.audio_url,
-        voiceState: "thinking",
-      });
-
-      setTimeout(() => {
-        if (get().sessionStatus === "active") {
-          set({ voiceState: "speaking" });
-        }
-      }, 1200);
-
-      get().saveSessionToStorage();
-
-    } catch (e) {
-      console.warn("Backend session creation failed or unavailable. Falling back to local Mock Mode.", e);
-      
-      // Fallback: load MOCK_QUESTIONS in local simulation mode
-      const mockQuestions = MOCK_QUESTIONS.map((q) => ({
-        ...q,
-        completed: false,
-        summary: null,
-      }));
-
-      set({
-        sessionId: "mock-session-" + Date.now(),
-        isRealAPIActive: false,
-        questions: mockQuestions,
-        currentQuestionIndex: 0,
-        currentQuestionId: mockQuestions[0].id,
-        currentQuestionAudioUrl: null,
-        voiceState: "thinking",
-      });
-
-      setTimeout(() => {
-        if (get().sessionStatus === "active") {
-          set({ voiceState: "speaking" });
-        }
-      }, 1200);
-
-      get().saveSessionToStorage();
-    }
-  },
-
-  warningMessage: null,
-
+  setSpeechPlayback: (playback) => set({ speechPlayback: playback }),
+  clearSpeechPlayback: () => set({ speechPlayback: null }),
   setVoiceState: (state) => set({ voiceState: state }),
   setAudioLevel: (level) => set({ audioLevel: level }),
   setWarningMessage: (msg) => set({ warningMessage: msg }),
   toggleMute: () => set((s) => ({ isMuted: !s.isMuted })),
+  toggleCamera: () => set((s) => ({ isCameraOn: !s.isCameraOn })),
   togglePanel: () => set((s) => ({ isPanelOpen: !s.isPanelOpen })),
+  toggleHandsFree: () => set((s) => ({ isHandsFree: !s.isHandsFree })),
+  appendTranscriptEntry: (entry) =>
+    set((s) => ({
+      transcriptEntries: [
+        ...s.transcriptEntries,
+        {
+          id: `${Date.now()}-${s.transcriptEntries.length}`,
+          timeLabel: entry.timeLabel || "00:00",
+          ...entry,
+        },
+      ],
+    })),
 
-  // Called when user submits their audio recording
+  // Open a real past completed session's report directly from Lobby history
+  openHistoricalReport: (sessionId, companyName, interviewType) => {
+    set({
+      sessionId,
+      company: companyName,
+      interviewType,
+      sessionStatus: "completed",
+      isInterviewEnded: true,
+      isRealAPIActive: true,
+      voiceState: "idle",
+      warningMessage: null,
+    });
+  },
+
+  startSession: async (type, companyName, packId) => {
+    set({
+      voiceState: "thinking",
+      sessionStatus: "active",
+      avatarLoadStatus: "loading",
+      company: companyName,
+      companyPackId: packId,
+      interviewType: type,
+      isInterviewEnded: false,
+      completedQuestions: [],
+      warningMessage: null,
+      sessionStartedAt: Date.now(),
+      transcriptEntries: [],
+      liveSignals: { clarity: null, paceWpm: null, fillerCount: null },
+    });
+
+    try {
+      const res = await interviewAPI.createSession(packId, type);
+      const backendSessionId = res.data.session_id;
+      const qRes = await interviewAPI.getNextQuestion(backendSessionId);
+
+      const serverQueued = qRes.data.queued_questions || res.data.queued_questions || [];
+      const firstId = qRes.data.question_id;
+
+      const normalizedQueue =
+        serverQueued.length > 0
+          ? serverQueued.map((q) => ({
+              id: q.id,
+              text: q.text,
+              category: q.category || "technical",
+              difficulty: q.difficulty || "medium",
+              audio_url: q.id === firstId ? qRes.data.audio_url : null,
+              behavior_timeline: q.id === firstId ? qRes.data.behavior_timeline : null,
+              completed: Boolean(q.completed),
+              score: q.score ?? null,
+              summary: q.summary ?? null,
+            }))
+          : [
+              {
+                id: firstId,
+                text: qRes.data.question_text,
+                category: qRes.data.category || "technical",
+                difficulty: qRes.data.difficulty || "medium",
+                audio_url: qRes.data.audio_url,
+                behavior_timeline: qRes.data.behavior_timeline,
+                completed: false,
+                score: null,
+                summary: null,
+              },
+            ];
+
+      const startIdx = Math.max(
+        0,
+        normalizedQueue.findIndex((q) => q.id === firstId)
+      );
+
+      set({
+        sessionId: backendSessionId,
+        isRealAPIActive: true,
+        questions: normalizedQueue,
+        currentQuestionIndex: startIdx,
+        currentQuestionId: firstId,
+        currentQuestionAudioUrl: qRes.data.audio_url,
+        acknowledgmentText: null,
+        transcriptEntries: [
+          {
+            id: `q-${firstId}-0`,
+            speaker: "DANIEL",
+            role: "interviewer",
+            text: qRes.data.question_text || normalizedQueue[startIdx]?.text,
+            secondsOffset: 0,
+          },
+        ],
+        voiceState: "speaking",
+      });
+
+      get().saveSessionToStorage();
+    } catch (error) {
+      set({
+        sessionStatus: "lobby",
+        voiceState: "idle",
+        isRealAPIActive: false,
+      });
+      throw error;
+    }
+  },
+
+  // Shared polling flow for both recorded voice and typed responses
+  _pollEvaluationTask: (taskId, sessionId, answeredQuestionId) => {
+    let pollCount = 0;
+    const poll = setInterval(async () => {
+      try {
+        pollCount += 1;
+        const statusRes = await interviewAPI.getTaskStatus(taskId);
+        const taskData = statusRes.data || {};
+
+        if (taskData.status === "completed") {
+          clearInterval(poll);
+
+          let score = 75;
+          let summaryText = "Evaluated by AI Examiner.";
+          let evalTranscript = "";
+          let evalClarity = null;
+          let evalPaceWpm = null;
+          let evalFillers = null;
+          try {
+            const evalRes = await interviewAPI.getQuestionEvaluation(sessionId, answeredQuestionId);
+            score = evalRes.data?.semantic_score ?? 75;
+            evalTranscript = evalRes.data?.transcript_text || "";
+            evalClarity = evalRes.data?.voice_score ?? score;
+            evalPaceWpm = evalRes.data?.pace_wpm ?? null;
+            evalFillers = evalRes.data?.filler_words_count ?? null;
+            const strengths = evalRes.data?.strengths || [];
+            const weaknesses = evalRes.data?.weaknesses || [];
+            summaryText =
+              strengths.length > 0
+                ? strengths.join("; ")
+                : weaknesses.length > 0
+                  ? weaknesses.join("; ")
+                  : summaryText;
+          } catch {
+            // Keep default summary if individual evaluation lookup fails
+          }
+
+          const { questions, currentQuestionIndex, transcriptEntries, sessionStartedAt } = get();
+          const elapsedSec = sessionStartedAt ? Math.max(0, Math.floor((Date.now() - sessionStartedAt) / 1000)) : 0;
+          const nextTranscript = [...transcriptEntries];
+          if (evalTranscript) {
+            nextTranscript.push({
+              id: `ans-${answeredQuestionId}-${Date.now()}`,
+              speaker: "YOU",
+              role: "candidate",
+              text: evalTranscript,
+              score,
+              secondsOffset: elapsedSec,
+            });
+          }
+          if (taskData.acknowledgment) {
+            nextTranscript.push({
+              id: `ack-${answeredQuestionId}-${Date.now()}`,
+              speaker: "DANIEL",
+              role: "interviewer",
+              text: taskData.acknowledgment,
+              secondsOffset: elapsedSec,
+            });
+          }
+
+          const updatedQuestions = questions.map((q, idx) =>
+            q.id === answeredQuestionId || idx === currentQuestionIndex
+              ? {
+                  ...q,
+                  completed: true,
+                  score,
+                  summary: summaryText,
+                }
+              : q
+          );
+
+          // Check if evaluation already marked interview complete
+          if (taskData.response_type === "complete" || !taskData.next_question_id) {
+            set({
+              questions: updatedQuestions,
+              completedQuestions: updatedQuestions.filter((q) => q.completed),
+              transcriptEntries: nextTranscript,
+              liveSignals: {
+                clarity: evalClarity,
+                paceWpm: evalPaceWpm,
+                fillerCount: evalFillers,
+              },
+              isInterviewEnded: true,
+              sessionStatus: "completed",
+              voiceState: "idle",
+            });
+            sessionStorage.removeItem("neurotutor_active_session");
+            return;
+          }
+
+          // Fetch next question details + pre-generated audio if not provided
+          try {
+            const qRes = await interviewAPI.getNextQuestion(sessionId);
+            const nextId = taskData.next_question_id || qRes.data.question_id;
+            const nextAudio = taskData.audio_url || qRes.data.audio_url;
+            const nextText = taskData.question_text || qRes.data.question_text;
+
+            let nextIdx = updatedQuestions.findIndex((q) => q.id === nextId && !q.completed);
+            let finalQuestions = updatedQuestions;
+            if (nextIdx === -1) {
+              // Probing or newly injected follow-up: point to matching item or append
+              const existingIdx = updatedQuestions.findIndex((q) => q.id === nextId);
+              if (existingIdx !== -1 && taskData.response_type !== "probe") {
+                nextIdx = existingIdx;
+              } else {
+                finalQuestions = [
+                  ...updatedQuestions,
+                  {
+                    id: nextId,
+                    text: nextText,
+                    category: qRes.data.category || "follow-up",
+                    difficulty: qRes.data.difficulty || "medium",
+                    audio_url: nextAudio,
+                    completed: false,
+                    score: null,
+                    summary: null,
+                  },
+                ];
+                nextIdx = finalQuestions.length - 1;
+              }
+            } else {
+              finalQuestions[nextIdx] = {
+                ...finalQuestions[nextIdx],
+                text: nextText || finalQuestions[nextIdx].text,
+                audio_url: nextAudio,
+              };
+            }
+
+            const finalTranscript = nextText
+              ? [
+                  ...nextTranscript,
+                  {
+                    id: `q-${nextId}-${Date.now()}`,
+                    speaker: "DANIEL",
+                    role: "interviewer",
+                    text: nextText,
+                    secondsOffset: elapsedSec,
+                  },
+                ]
+              : nextTranscript;
+
+            set({
+              questions: finalQuestions,
+              completedQuestions: finalQuestions.filter((q) => q.completed),
+              transcriptEntries: finalTranscript,
+              liveSignals: {
+                clarity: evalClarity,
+                paceWpm: evalPaceWpm,
+                fillerCount: evalFillers,
+              },
+              currentQuestionIndex: nextIdx,
+              currentQuestionId: nextId,
+              currentQuestionAudioUrl: nextAudio,
+              acknowledgmentText: taskData.acknowledgment || null,
+              responseType: taskData.response_type || "next",
+              voiceState: "speaking",
+            });
+            get().saveSessionToStorage();
+          } catch {
+            // Backend returned NO_MORE_QUESTIONS -> complete interview
+            set({
+              questions: updatedQuestions,
+              completedQuestions: updatedQuestions.filter((q) => q.completed),
+              transcriptEntries: nextTranscript,
+              liveSignals: {
+                clarity: evalClarity,
+                paceWpm: evalPaceWpm,
+                fillerCount: evalFillers,
+              },
+              isInterviewEnded: true,
+              sessionStatus: "completed",
+              voiceState: "idle",
+            });
+            sessionStorage.removeItem("neurotutor_active_session");
+          }
+        } else if (taskData.status === "failed" || pollCount > 45) {
+          clearInterval(poll);
+          set({
+            voiceState: "idle",
+            warningMessage: "Evaluation timed out or failed on the server. Please try again.",
+          });
+          setTimeout(() => set({ warningMessage: null }), 4500);
+        }
+      } catch (pollError) {
+        console.error("Polling task status error:", pollError);
+      }
+    }, 1200);
+  },
+
+  // Submit voice audio response
   submitResponse: async (audioBlob, durationSeconds) => {
-    const { sessionId, currentQuestionId, questions, currentQuestionIndex, isRealAPIActive, webSocketSend } = get();
+    const { sessionId, currentQuestionId, webSocketSend } = get();
 
-    // Client-side minimum duration validation
     if (durationSeconds < 2.0) {
-      set({ voiceState: "idle", warningMessage: "Response too short. Please speak for at least 2 seconds." });
+      set({
+        voiceState: "idle",
+        warningMessage: "Response too short. Please speak for at least 2 seconds.",
+      });
       setTimeout(() => set({ warningMessage: null }), 3500);
       return;
     }
@@ -146,177 +378,88 @@ const useInterviewStore = create((set, get) => ({
     set({ voiceState: "thinking" });
 
     if (webSocketSend) {
-      console.log("[interviewStore] WebSocket send callback found. Transmitting audio chunk...");
       webSocketSend(audioBlob, durationSeconds);
       return;
     }
 
-    if (!isRealAPIActive) {
-      // Mock flow: wait 2s, add mock summary, and advance
-      setTimeout(() => {
-        get().advanceQuestionMock();
-      }, 2000);
-      return;
-    }
-
     try {
-      // 1. Submit audio blob to backend
-      const res = await interviewAPI.submitAudio(sessionId, currentQuestionId, audioBlob, durationSeconds);
-      const taskId = res.data.task_id;
-
-      // 2. Poll for Celery task status
-      let pollCount = 0;
-      const poll = setInterval(async () => {
-        try {
-          pollCount++;
-          const statusRes = await interviewAPI.getTaskStatus(taskId);
-          
-          if (statusRes.data.status === "completed") {
-            clearInterval(poll);
-            
-            // Get evaluation details and fetch next question
-            try {
-              // Fetch evaluation score to drive recruiter emotional response
-              let score = 75; // default fallback
-              try {
-                const evalRes = await interviewAPI.getQuestionEvaluation(sessionId, currentQuestionId);
-                score = evalRes.data.semantic_score;
-              } catch (evalErr) {
-                console.warn("Failed to fetch evaluation score, using default.", evalErr);
-              }
-
-              const qRes = await interviewAPI.getNextQuestion(sessionId);
-              const nextQuestion = {
-                id: qRes.data.question_id,
-                text: qRes.data.question_text,
-                audio_url: qRes.data.audio_url,
-                behavior_timeline: qRes.data.behavior_timeline,
-                completed: false,
-                summary: null,
-              };
-
-              // Mark current question completed with a brief summary & score
-              const updatedQuestions = [...questions];
-              updatedQuestions[currentQuestionIndex] = {
-                ...updatedQuestions[currentQuestionIndex],
-                completed: true,
-                summary: "Response processed successfully by AI Evaluator.",
-                score: score,
-              };
-
-              set({
-                questions: [...updatedQuestions, nextQuestion],
-                completedQuestions: updatedQuestions.filter((q) => q.completed),
-                currentQuestionIndex: currentQuestionIndex + 1,
-                currentQuestionId: qRes.data.question_id,
-                currentQuestionAudioUrl: qRes.data.audio_url,
-                voiceState: "thinking",
-              });
-
-              get().saveSessionToStorage();
-
-              setTimeout(() => {
-                if (get().sessionStatus === "active") {
-                  set({ voiceState: "speaking" });
-                }
-              }, 1200);
-            } catch (nextQError) {
-              // Fetch score for final question before ending
-              let finalScore = 75;
-              try {
-                const evalRes = await interviewAPI.getQuestionEvaluation(sessionId, currentQuestionId);
-                finalScore = evalRes.data.semantic_score;
-              } catch (e) {}
-
-              // No more questions -> complete interview
-              const updatedQuestions = [...questions];
-              updatedQuestions[currentQuestionIndex] = {
-                ...updatedQuestions[currentQuestionIndex],
-                completed: true,
-                summary: "Final response analyzed.",
-                score: finalScore,
-              };
-
-              set({
-                questions: updatedQuestions,
-                completedQuestions: updatedQuestions.filter((q) => q.completed),
-                isInterviewEnded: true,
-                sessionStatus: "completed",
-                voiceState: "idle",
-              });
-            }
-          } else if (statusRes.data.status === "failed" || pollCount > 40) {
-            clearInterval(poll);
-            console.error("Evaluation job failed on backend or timed out.");
-            get().advanceQuestionMock(); // fallback
-          }
-        } catch (pollError) {
-          console.error("Error polling task status:", pollError);
-        }
-      }, 1500);
-
+      const res = await interviewAPI.submitAudio(
+        sessionId,
+        currentQuestionId,
+        audioBlob,
+        durationSeconds
+      );
+      get()._pollEvaluationTask(res.data.task_id, sessionId, currentQuestionId);
     } catch (error) {
-      console.error("Failed to submit audio to backend:", error);
-      const errMsg = error.response?.data?.error?.message || error.response?.data?.message || error.message || "Network Timeout.";
+      const errMsg =
+        error.response?.data?.error?.message ||
+        error.response?.data?.message ||
+        error.message ||
+        "Network Error.";
       set({
         voiceState: "idle",
-        warningMessage: `Submission failed: ${errMsg}. Please try again.`
+        warningMessage: `Submission failed: ${errMsg}`,
       });
       setTimeout(() => set({ warningMessage: null }), 4500);
     }
   },
 
-  advanceQuestionMock: () => {
-    const { currentQuestionIndex, questions } = get();
-    
-    const updated = questions.map((q, i) =>
-      i === currentQuestionIndex
-        ? {
-            ...q,
-            completed: true,
-            summary: "Strong communication, clear structure and technical depth.",
-            score: Math.floor(Math.random() * (92 - 65 + 1) + 65),
-          }
-        : q
-    );
-
-    const nextIndex = currentQuestionIndex + 1;
-
-    if (nextIndex >= questions.length) {
+  // Submit typed text answer (uses exact same AI evaluation pipeline)
+  submitTextResponse: async (transcriptText, durationSeconds = 12) => {
+    const { sessionId, currentQuestionId } = get();
+    const cleaned = (transcriptText || "").trim();
+    if (cleaned.length < 8) {
       set({
-        questions: updated,
-        completedQuestions: updated.filter((q) => q.completed),
+        voiceState: "idle",
+        warningMessage: "Please write a slightly more detailed answer before submitting.",
+      });
+      setTimeout(() => set({ warningMessage: null }), 3500);
+      return;
+    }
+
+    set({ voiceState: "thinking" });
+    try {
+      const res = await interviewAPI.submitTextAnswer(
+        sessionId,
+        currentQuestionId,
+        cleaned,
+        durationSeconds
+      );
+      get()._pollEvaluationTask(res.data.task_id, sessionId, currentQuestionId);
+    } catch (error) {
+      const errMsg =
+        error.response?.data?.error?.message ||
+        error.response?.data?.message ||
+        error.message ||
+        "Submission Error.";
+      set({
+        voiceState: "idle",
+        warningMessage: `Submission failed: ${errMsg}`,
+      });
+      setTimeout(() => set({ warningMessage: null }), 4500);
+    }
+  },
+
+  endInterview: async () => {
+    const { sessionId, isRealAPIActive, completedQuestions } = get();
+    if (sessionId && isRealAPIActive) {
+      try {
+        await interviewAPI.completeSession(sessionId);
+      } catch {
+        // Non-blocking
+      }
+    }
+    sessionStorage.removeItem("neurotutor_active_session");
+    if (completedQuestions.length > 0) {
+      set({
         isInterviewEnded: true,
         sessionStatus: "completed",
         voiceState: "idle",
       });
-    } else {
-      set({
-        questions: updated,
-        completedQuestions: updated.filter((q) => q.completed),
-        currentQuestionIndex: nextIndex,
-        currentQuestionId: updated[nextIndex].id,
-        currentQuestionAudioUrl: null,
-        voiceState: "thinking",
-      });
-
-      get().saveSessionToStorage();
-
-      setTimeout(() => {
-        if (get().sessionStatus === "active") {
-          set({ voiceState: "speaking" });
-        }
-      }, 1200);
+      return true;
     }
-  },
-
-  endInterview: () => {
-    set({
-      isInterviewEnded: true,
-      sessionStatus: "completed",
-      voiceState: "idle",
-    });
-    sessionStorage.removeItem("neurotutor_active_session");
+    get().resetSession();
+    return false;
   },
 
   resetSession: () => {
@@ -332,17 +475,30 @@ const useInterviewStore = create((set, get) => ({
       completedQuestions: [],
       currentQuestionAudioUrl: null,
       currentQuestionId: null,
+      acknowledgmentText: null,
+      speechPlayback: null,
       isMuted: false,
+      isCameraOn: false,
       isInterviewEnded: false,
       audioLevel: 0,
       isRealAPIActive: false,
+      warningMessage: null,
+      sessionStartedAt: null,
+      transcriptEntries: [],
+      liveSignals: { clarity: null, paceWpm: null, fillerCount: null },
     });
     sessionStorage.removeItem("neurotutor_active_session");
   },
 
-  // ── Session Autosave Helper ─────────────────────────────────────────
   saveSessionToStorage: () => {
-    const { sessionId, sessionStatus, questions, currentQuestionIndex, company, interviewType } = get();
+    const {
+      sessionId,
+      sessionStatus,
+      questions,
+      currentQuestionIndex,
+      company,
+      interviewType,
+    } = get();
     if (sessionStatus === "active" && sessionId) {
       sessionStorage.setItem(
         "neurotutor_active_session",
@@ -357,7 +513,6 @@ const useInterviewStore = create((set, get) => ({
     }
   },
 
-  // ── Session Restore Action ──────────────────────────────────────────
   resumeSession: () => {
     const saved = sessionStorage.getItem("neurotutor_active_session");
     if (!saved) return;
@@ -366,25 +521,23 @@ const useInterviewStore = create((set, get) => ({
       set({
         sessionId: data.sessionId,
         sessionStatus: "active",
-        questions: data.questions,
-        completedQuestions: data.questions.filter((q) => q.completed),
-        currentQuestionIndex: data.currentQuestionIndex,
-        currentQuestionId: data.questions[data.currentQuestionIndex]?.id,
-        currentQuestionAudioUrl: data.questions[data.currentQuestionIndex]?.audio_url,
+        questions: data.questions || [],
+        completedQuestions: (data.questions || []).filter((q) => q.completed),
+        currentQuestionIndex: data.currentQuestionIndex || 0,
+        currentQuestionId: data.questions?.[data.currentQuestionIndex]?.id,
+        currentQuestionAudioUrl: data.questions?.[data.currentQuestionIndex]?.audio_url,
         company: data.company,
         interviewType: data.interviewType,
-        isRealAPIActive: typeof data.sessionId === "string" ? !data.sessionId.startsWith("mock-session-") : true,
+        isRealAPIActive: true,
         voiceState: "thinking",
       });
 
-      // Let timing engine run before starting question speech
       setTimeout(() => {
         if (get().sessionStatus === "active") {
           set({ voiceState: "speaking" });
         }
-      }, 1200);
-    } catch (e) {
-      console.error("Failed to restore session from storage:", e);
+      }, 900);
+    } catch {
       sessionStorage.removeItem("neurotutor_active_session");
     }
   },
