@@ -1,28 +1,22 @@
 import api from "../../services/api";
 
 /**
- * interviewAPI — maps client requests to the Django backend tutor app endpoints.
- * All voice interview endpoints use the "/v1/" version prefix as defined in urls.py.
+ * interviewAPI — maps client requests directly to Django backend tutor endpoints.
  */
 export const interviewAPI = {
-  // Get all available company packs
+  // Get deduplicated active company packs with real DB question counts
   getCompanyPacks: async () => {
-    try {
-      const res = await api.get("/v1/interview/packs/");
-      return res.data;
-    } catch (e) {
-      // Mock pack list matching seeded packs in seed_interview
-      return [
-        { id: 1, company_name: "Google", description: "Technical engineering and systems interviews at Google scale." },
-        { id: 2, company_name: "Microsoft", description: "Design, algorithms, and collaborative system design focus." },
-        { id: 3, company_name: "Amazon", description: "Microservices, scalability, and Leadership Principles focus." },
-        { id: 4, company_name: "General", description: "Core computer science concepts, object-oriented design, and DSA." },
-      ];
-    }
+    const res = await api.get("/v1/interview/packs/");
+    return res.data;
   },
 
-  // Create session
-  // POST /api/v1/interview/session/create/
+  // Get student's real past mock interview sessions
+  getHistory: async () => {
+    const res = await api.get("/v1/interview/history/");
+    return res.data?.sessions || [];
+  },
+
+  // Create session -> returns session_id + real queued_questions
   createSession: (companyPackId, interviewType = "technical") => {
     return api.post("/v1/interview/session/create/", {
       company_pack_id: companyPackId,
@@ -30,16 +24,13 @@ export const interviewAPI = {
     });
   },
 
-  // Fetch next question + its Piper TTS audio URL
-  // GET /api/v1/interview/session/{id}/next-question/
+  // Fetch next unanswered question + Groq Daniel TTS audio URL + queued_questions
   getNextQuestion: (sessionId) => {
     return api.get(`/v1/interview/session/${sessionId}/next-question/`);
   },
 
   // Submit recorded audio response
-  // POST /api/v1/interview/session/{id}/submit-audio/
   submitAudio: (sessionId, questionId, audioBlob, durationSeconds) => {
-    // Detect correct extension based on MIME type to avoid backend decoder confusion
     let ext = "webm";
     if (audioBlob.type) {
       const mime = audioBlob.type.split(";")[0];
@@ -48,7 +39,6 @@ export const interviewAPI = {
         ext = parts[1];
       }
     }
-    // Normalize common audio formats
     if (ext === "x-m4a" || ext === "mp4") ext = "m4a";
     else if (ext === "ogg") ext = "ogg";
     else if (ext === "wav" || ext === "wave") ext = "wav";
@@ -65,20 +55,31 @@ export const interviewAPI = {
     });
   },
 
-  // Poll task status (Celery evaluation job status)
-  // GET /api/v1/tasks/{task_id}/
+  // Submit typed text answer through the exact same AI evaluator
+  submitTextAnswer: (sessionId, questionId, transcriptText, durationSeconds = 12) => {
+    return api.post(`/v1/interview/session/${sessionId}/submit-text/`, {
+      question_id: questionId,
+      transcript_text: transcriptText,
+      duration_seconds: durationSeconds,
+    });
+  },
+
+  // Complete / end session early and compute final score
+  completeSession: (sessionId) => {
+    return api.post(`/v1/interview/session/${sessionId}/complete/`);
+  },
+
+  // Poll task status
   getTaskStatus: (taskId) => {
     return api.get(`/v1/tasks/${taskId}/`);
   },
 
   // Fetch session evaluation report
-  // GET /api/v1/interview/session/{id}/report/
   getSessionReport: (sessionId) => {
     return api.get(`/v1/interview/session/${sessionId}/report/`);
   },
 
   // Fetch individual question evaluation details
-  // GET /api/v1/interview/session/{id}/question/{qid}/evaluation/
   getQuestionEvaluation: (sessionId, qid) => {
     return api.get(`/v1/interview/session/${sessionId}/question/${qid}/evaluation/`);
   },
