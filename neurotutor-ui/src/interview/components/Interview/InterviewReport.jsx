@@ -1,348 +1,298 @@
 import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
-import useInterviewStore from "../../stores/interviewStore";
+import { BookOpen, CheckCircle2, ChevronDown, ChevronUp, Lightbulb, RotateCcw } from "lucide-react";
+import ArcadeNavbar from "../../../components/ArcadeNavbar";
+import { useAuth } from "../../../context/AuthContext";
 import { interviewAPI } from "../../services/interviewAPI";
+import useInterviewStore from "../../stores/interviewStore";
 
-/**
- * InterviewReport — Premium post-interview report screen.
- * Displays overall readiness score, voice metrics, strengths/weaknesses,
- * and an interactive question-by-question breakdown.
- */
-
-const Card = ({ children, delay }) => (
-  <motion.div
-    initial={{ opacity: 0, y: 15 }}
-    animate={{ opacity: 1, y: 0 }}
-    transition={{ duration: 0.5, delay, ease: "easeOut" }}
-    className="rounded-2xl p-6 border border-white/6 bg-white/2 backdrop-blur-md"
-  >
-    {children}
-  </motion.div>
-);
-
-const Gauge = ({ value, max = 100, label, color }) => {
-  const pct = (value / max) * 100;
-  const radius = 50;
-  const circ = 2 * Math.PI * radius;
-  const strokeDashoffset = circ - (pct / 100) * circ;
-
-  return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="relative w-28 h-28 flex items-center justify-center">
-        <svg className="w-full h-full transform -rotate-90">
-          <circle cx="56" cy="56" r={radius} stroke="rgba(255,255,255,0.04)" strokeWidth="6" fill="transparent" />
-          <motion.circle
-            cx="56"
-            cy="56"
-            r={radius}
-            stroke={color}
-            strokeWidth="6"
-            fill="transparent"
-            strokeDasharray={circ}
-            initial={{ strokeDashoffset: circ }}
-            animate={{ strokeDashoffset }}
-            transition={{ duration: 1.2, ease: "easeOut" }}
-          />
-        </svg>
-        <span className="absolute text-xl font-black text-white font-mono">{Math.round(value)}%</span>
-      </div>
-      <span className="text-xs font-semibold text-white/30 uppercase tracking-widest">{label}</span>
-    </div>
-  );
-};
-
-const InterviewReport = () => {
+export default function InterviewReport() {
   const navigate = useNavigate();
+  const { user, logout } = useAuth();
   const { sessionId, company, interviewType, resetSession } = useInterviewStore();
+
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [expandedIndex, setExpandedIndex] = useState(null);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [expandedIndex, setExpandedIndex] = useState(0);
 
   useEffect(() => {
+    let active = true;
     const fetchReport = async () => {
+      if (!sessionId) {
+        setErrorMsg("No interview session ID found.");
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setErrorMsg("");
       try {
         const res = await interviewAPI.getSessionReport(sessionId);
-        setReport(res.data);
-      } catch (error) {
-        console.warn("Failed to fetch backend report, generating mock report...", error);
-        // Fallback Mock Report matching seeded views logic
-        setReport({
-          readiness_index: 78.5,
-          average_semantic_score: 7.6,
-          average_voice_score: 81.2,
-          strengths: [
-            "Clear technical structuring and STAR method approach",
-            "Good usage of concepts like microservices and REST trade-offs",
-            "Consistent pacing and low filler word counts"
-          ],
-          weaknesses: [
-            "Could elaborate more on hardware-level memory management details",
-            "Consider adding database sharding details to system design responses"
-          ],
-          details: [
-            {
-              question_text: "Walk me through how React's reconciliation algorithm works under the hood.",
-              transcript_text: "React uses a virtual DOM which is a representation of the real DOM. When state changes, it diffs the old and new virtual DOM tree and updates only the changed nodes. It uses the fiber architecture to split work into units.",
-              semantic_score: 8.5,
-              pace_wpm: 125,
-              filler_words_count: 2,
-              strengths: "Good details on virtual DOM and fiber representation.",
-              weaknesses: "Could explain key prop matching criteria in more detail."
-            },
-            {
-              question_text: "Explain the difference between REST and GraphQL APIs, and when you would choose one over the other.",
-              transcript_text: "REST uses HTTP verbs and specific endpoints, but can suffer from over-fetching or under-fetching. GraphQL lets clients query exactly what fields they want using a single endpoint, reducing network traffic.",
-              semantic_score: 7.2,
-              pace_wpm: 130,
-              filler_words_count: 3,
-              strengths: "Clearly explained over-fetching and payload size optimization.",
-              weaknesses: "Forgot to mention schema definition and type safety advantages of GraphQL."
-            }
-          ]
-        });
+        if (active) setReport(res.data);
+      } catch (err) {
+        if (active) {
+          setErrorMsg(
+            err.response?.data?.error?.message ||
+              "Could not load evaluation report for this session."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-
-    if (sessionId) {
-      fetchReport();
-    }
+    fetchReport();
+    return () => {
+      active = false;
+    };
   }, [sessionId]);
 
-  const handleFinish = () => {
+  const handleReturnDashboard = () => {
     resetSession();
     navigate("/dashboard");
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#07070f] text-white">
-        <div className="flex gap-2 mb-4">
-          {[0, 1, 2].map((i) => (
-            <motion.div
-              key={i}
-              className="w-3 h-3 rounded-full bg-purple-500"
-              animate={{ y: [-6, 0, -6] }}
-              transition={{ duration: 0.6, delay: i * 0.1, repeat: Infinity }}
-            />
-          ))}
-        </div>
-        <p className="text-white/40 text-sm font-medium">Analysing your voice and responses…</p>
-      </div>
-    );
-  }
+  const handleNewInterview = () => {
+    resetSession();
+    navigate("/interview");
+  };
 
   return (
-    <div
-      className="min-h-screen overflow-y-auto px-4 sm:px-8 py-12 text-white"
-      style={{
-        background:
-          "radial-gradient(ellipse 100% 50% at 50% -10%, rgba(188,19,254,0.05) 0%, transparent 60%), #07070f",
-        fontFamily: "Inter, sans-serif",
-      }}
-    >
-      <div className="max-w-4xl mx-auto space-y-8 pb-16">
-        
-        {/* Header */}
-        <div className="text-center space-y-2">
-          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-purple-400">
-            Performance Summary
-          </span>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight">Interview Report</h1>
-          <p className="text-white/35 text-sm">
-            {company} · {interviewType === "technical" ? "Technical" : "Behavioral"} Session
-          </p>
-        </div>
+    <div className="min-h-screen bg-[#F2F3FA] text-[#0D111E] font-sans">
+      <ArcadeNavbar activeTab="interview" user={user} onLogout={logout} />
 
-        {/* Scores Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <Card delay={0.05}>
-            <Gauge value={report.readiness_index} label="Readiness Index" color="#bc13fe" />
-          </Card>
-          <Card delay={0.1}>
-            <Gauge value={report.average_semantic_score * 10} label="Technical Depth" color="#00f3ff" />
-          </Card>
-          <Card delay={0.15}>
-            <Gauge value={report.average_voice_score || 75} label="Voice & Pacing" color="#f59e0b" />
-          </Card>
-        </div>
-
-        {/* Strengths & Weaknesses */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card delay={0.2}>
-            <h3 className="text-emerald-400 font-bold text-sm uppercase tracking-wider mb-4">
-              ✔ Key Strengths
-            </h3>
-            <ul className="space-y-3">
-              {report.strengths.map((s, i) => (
-                <li key={i} className="flex items-start gap-2.5 text-white/60 text-sm leading-relaxed">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mt-1.5 flex-shrink-0" />
-                  {s}
-                </li>
-              ))}
-            </ul>
-          </Card>
-
-          <Card delay={0.25}>
-            <h3 className="text-amber-400 font-bold text-sm uppercase tracking-wider mb-4">
-              💡 Development Areas
-            </h3>
-            <ul className="space-y-3">
-              {report.weaknesses.map((w, i) => (
-                <li key={i} className="flex items-start gap-2.5 text-white/60 text-sm leading-relaxed">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mt-1.5 flex-shrink-0" />
-                  {w}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
-
-        {/* Personalized Practice Paths (Closed Loop Learning) */}
-        <div className="space-y-4">
-          <h3 className="text-white/30 text-xs font-bold uppercase tracking-widest px-1">
-            🚀 Personalized Study Paths (NeuroTutor Recommendations)
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {(report.missing_concepts && report.missing_concepts.length > 0
-              ? report.missing_concepts.slice(0, 2)
-              : ["React Reconciliation", "System Design Scalability"]
-            ).map((concept, i) => (
-              <Card key={i} delay={0.28 + i * 0.05}>
-                <div className="flex flex-col h-full justify-between gap-4">
-                  <div className="space-y-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-                      Recommended Practice
-                    </span>
-                    <h4 className="text-white font-bold text-base">{concept}</h4>
-                    <p className="text-white/45 text-xs leading-relaxed">
-                      Identified as a weak concept in your responses. Strengthen this concept on NeuroTutor to boost your Placement Readiness Index (PRI).
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      resetSession();
-                      navigate("/learn");
-                    }}
-                    className="w-full py-2.5 rounded-xl text-xs font-bold text-center border border-cyan-400/20 bg-cyan-400/5 text-cyan-400 hover:bg-cyan-400/10 transition-all cursor-pointer"
-                  >
-                    Start Practice Module →
-                  </button>
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {loading ? (
+          <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-12 text-center space-y-3">
+            <div className="w-10 h-10 mx-auto border-4 border-[#162BF5] border-t-[#C9F61C] rounded-full animate-spin" />
+            <p className="font-pixel text-xs text-[#0D111E]">
+              GENERATING REAL EVALUATION REPORT...
+            </p>
+          </div>
+        ) : errorMsg || !report ? (
+          <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-8 text-center space-y-4">
+            <h2 className="font-arcade font-bold text-2xl">REPORT UNAVAILABLE</h2>
+            <p className="text-sm text-[#4B5568]">{errorMsg || "No evaluation data saved yet."}</p>
+            <button
+              type="button"
+              onClick={handleNewInterview}
+              className="px-5 py-2.5 bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] font-pixel text-[10px]"
+            >
+              BACK TO INTERVIEW LOBBY →
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Hero Summary Banner */}
+            <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="inline-block bg-[#C9F61C] border border-[#0D111E] px-2.5 py-0.5 font-pixel text-[9px] mb-2">
+                  PERFORMANCE SUMMARY · SESSION #{sessionId}
                 </div>
-              </Card>
-            ))}
-          </div>
-        </div>
+                <h1 className="font-arcade font-bold text-3xl uppercase tracking-tight">
+                  INTERVIEW REPORT
+                </h1>
+                <p className="text-xs sm:text-sm text-[#4B5568] mt-1">
+                  {company || "General"} ·{" "}
+                  {String(interviewType || "technical").replace(/_/g, " ").toUpperCase()}
+                </p>
+              </div>
 
-        {/* Question-by-Question Breakdown */}
-        <div className="space-y-4">
-          <h3 className="text-white/30 text-xs font-bold uppercase tracking-widest px-1">
-            Question-by-Question breakdown
-          </h3>
-
-          <div className="space-y-3">
-            {report.details.map((q, idx) => {
-              const isExpanded = expandedIndex === idx;
-              return (
-                <motion.div
-                  key={idx}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.3 + idx * 0.05 }}
-                  className="rounded-2xl border border-white/5 bg-white/1 overflow-hidden"
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleNewInterview}
+                  className="px-4 py-2.5 bg-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] hover:bg-[#C9F61C] font-pixel text-[9px] flex items-center gap-1.5"
                 >
-                  {/* Collapsed Header */}
-                  <div
-                    onClick={() => setExpandedIndex(isExpanded ? null : idx)}
-                    className="flex items-center justify-between p-5 cursor-pointer hover:bg-white/2 transition-colors"
-                  >
-                    <div className="flex items-start gap-4 flex-1 min-w-0 pr-4">
-                      <span className="text-purple-400 font-black font-mono">Q{idx + 1}</span>
-                      <p className="text-white/80 font-medium text-sm truncate leading-relaxed">
-                        {q.question_text}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-4">
-                      <span className="text-xs font-bold text-white/40 font-mono">
-                        Score: {q.semantic_score}/10
-                      </span>
-                      <span className="text-white/20 text-xs">{isExpanded ? "▲" : "▼"}</span>
-                    </div>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>NEW INTERVIEW</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReturnDashboard}
+                  className="px-4 py-2.5 bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[3px_3px_0_#0D111E] font-pixel text-[9px]"
+                >
+                  DASHBOARD →
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Score Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              <div className="bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-1.5">
+                <div className="font-pixel text-[9px] text-[#C9F61C] tracking-wider">
+                  READINESS INDEX
+                </div>
+                <div className="font-arcade font-bold text-4xl tabular-nums">
+                  {Math.round(report.readiness_index ?? 0)}%
+                </div>
+                <p className="text-xs text-white/80">Combined technical &amp; delivery score</p>
+              </div>
+
+              <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-1.5">
+                <div className="font-pixel text-[9px] text-[#4B5568] tracking-wider">
+                  TECHNICAL DEPTH
+                </div>
+                <div className="font-arcade font-bold text-4xl text-[#0D111E] tabular-nums">
+                  {Math.round((report.average_semantic_score ?? 0) * 10)}%
+                </div>
+                <p className="text-xs text-[#4B5568]">
+                  Avg score {Number(report.average_semantic_score ?? 0).toFixed(1)} / 10
+                </p>
+              </div>
+
+              <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-1.5">
+                <div className="font-pixel text-[9px] text-[#4B5568] tracking-wider">
+                  VOICE &amp; PACING
+                </div>
+                <div className="font-arcade font-bold text-4xl text-[#0D111E] tabular-nums">
+                  {report.average_voice_score != null ? `${Math.round(report.average_voice_score)}%` : "TEXT"}
+                </div>
+                <p className="text-xs text-[#4B5568]">
+                  {report.average_voice_score != null
+                    ? "Clarity, pace & filler word control"
+                    : "Evaluated via typed responses"}
+                </p>
+              </div>
+            </div>
+
+            {/* Strengths & Weaknesses */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-3">
+                <div className="flex items-center gap-2 font-pixel text-[10px] text-[#065F46]">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>KEY STRENGTHS</span>
+                </div>
+                {report.strengths?.length ? (
+                  <ul className="space-y-2 text-xs sm:text-sm text-[#0D111E]">
+                    {report.strengths.map((s, i) => (
+                      <li key={i} className="bg-[#ECFDF5] border border-[#0D111E] p-2.5">
+                        {s}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-[#4B5568]">Complete more questions to extract strengths.</p>
+                )}
+              </div>
+
+              <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-3">
+                <div className="flex items-center gap-2 font-pixel text-[10px] text-[#991B1B]">
+                  <Lightbulb className="w-4 h-4" />
+                  <span>DEVELOPMENT AREAS</span>
+                </div>
+                {report.weaknesses?.length ? (
+                  <ul className="space-y-2 text-xs sm:text-sm text-[#0D111E]">
+                    {report.weaknesses.map((w, i) => (
+                      <li key={i} className="bg-[#FEF3C7] border border-[#0D111E] p-2.5">
+                        {w}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-[#4B5568]">No major gaps flagged in this session.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Weak Concepts -> Direct Link to Learning Room */}
+            {report.missing_concepts?.length > 0 && (
+              <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-pixel text-[10px] text-[#162BF5]">
+                    CONCEPTS TO STRENGTHEN IN LEARNING ROOM
+                  </span>
+                  <span className="font-pixel text-[9px] text-[#4B5568]">
+                    {report.missing_concepts.length} DETECTED
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  {report.missing_concepts.slice(0, 6).map((concept, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => {
+                        resetSession();
+                        navigate(`/learn?concept=${encodeURIComponent(concept)}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F4F6FD] border-2 border-[#0D111E] hover:bg-[#C9F61C] font-pixel text-[9px]"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>{String(concept).replace(/_/g, " ").toUpperCase()} →</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Question-by-Question Breakdown */}
+            <div className="bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] p-5 space-y-3">
+              <h2 className="font-arcade font-bold text-xl uppercase pb-2 border-b border-[#D4D8EB]">
+                QUESTION-BY-QUESTION BREAKDOWN
+              </h2>
+              {(report.details || []).map((q, idx) => {
+                const isExpanded = expandedIndex === idx;
+                return (
+                  <div key={idx} className="border-2 border-[#0D111E] bg-[#F4F6FD]">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                      className="w-full p-4 flex items-center justify-between gap-4 text-left hover:bg-white transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="bg-[#C9F61C] border border-[#0D111E] px-2 py-0.5 font-pixel text-[9px]">
+                          Q{idx + 1}
+                        </span>
+                        <span className="text-xs sm:text-sm font-semibold text-[#0D111E] truncate">
+                          {q.question_text}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 flex-shrink-0">
+                        <span className="font-pixel text-[10px] text-[#162BF5]">
+                          {Number(q.semantic_score ?? 0).toFixed(1)}/10
+                        </span>
+                        {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </div>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="p-4 border-t-2 border-[#0D111E] bg-white space-y-3 text-xs">
+                        <div>
+                          <div className="font-pixel text-[9px] text-[#4B5568] mb-1">
+                            YOUR TRANSCRIPT
+                          </div>
+                          <p className="italic text-[#0D111E] bg-[#F4F6FD] border border-[#D4D8EB] p-3">
+                            &ldquo;{q.transcript_text || "No response recorded."}&rdquo;
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          <div className="border border-[#0D111E] p-2.5">
+                            <div className="font-pixel text-[8px] text-[#4B5568]">PACING</div>
+                            <div className="font-bold text-sm mt-0.5">{q.pace_wpm || 0} WPM</div>
+                          </div>
+                          <div className="border border-[#0D111E] p-2.5">
+                            <div className="font-pixel text-[8px] text-[#4B5568]">FILLERS</div>
+                            <div className="font-bold text-sm mt-0.5">{q.filler_words_count || 0}</div>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="bg-[#ECFDF5] border border-[#0D111E] p-3">
+                            <div className="font-pixel text-[8px] text-[#065F46] mb-1">STRENGTHS</div>
+                            <p className="text-[#0D111E]">{q.strengths || "—"}</p>
+                          </div>
+                          <div className="bg-[#FEF3C7] border border-[#0D111E] p-3">
+                            <div className="font-pixel text-[8px] text-[#92400E] mb-1">IMPROVEMENTS</div>
+                            <p className="text-[#0D111E]">{q.weaknesses || "—"}</p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-
-                  {/* Expanded Body */}
-                  {isExpanded && (
-                    <div className="px-5 pb-5 pt-2 border-t border-white/5 bg-white/1 space-y-4">
-                      <div>
-                        <p className="text-white/35 text-[10px] font-bold uppercase tracking-wider mb-1.5">
-                          Your Answer Transcription
-                        </p>
-                        <p className="text-white/60 text-sm leading-relaxed italic">
-                          "{q.transcript_text || "No speech transcribed"}"
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4 pt-2">
-                        <div>
-                          <p className="text-white/35 text-[10px] font-bold uppercase tracking-wider mb-1">
-                            Pacing
-                          </p>
-                          <p className="text-white/60 text-sm font-semibold">{q.pace_wpm} WPM</p>
-                        </div>
-                        <div>
-                          <p className="text-white/35 text-[10px] font-bold uppercase tracking-wider mb-1">
-                            Filler Words
-                          </p>
-                          <p className="text-white/60 text-sm font-semibold">{q.filler_words_count} fillers</p>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                        <div className="p-3.5 rounded-xl bg-emerald-500/3 border border-emerald-500/10">
-                          <p className="text-emerald-400/80 text-[10px] font-bold uppercase tracking-wider mb-1">
-                            Strengths
-                          </p>
-                          <p className="text-white/50 text-xs leading-relaxed">{q.strengths}</p>
-                        </div>
-                        <div className="p-3.5 rounded-xl bg-amber-500/3 border border-amber-500/10">
-                          <p className="text-amber-400/80 text-[10px] font-bold uppercase tracking-wider mb-1">
-                            Recommendations
-                          </p>
-                          <p className="text-white/50 text-xs leading-relaxed">{q.weaknesses}</p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </motion.div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Footer Actions */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.5 }}
-          className="flex justify-center pt-4"
-        >
-          <button
-            onClick={handleFinish}
-            className="px-8 py-3.5 rounded-2xl font-bold transition-all relative overflow-hidden text-black cursor-pointer"
-            style={{
-              background: "linear-gradient(135deg, #bc13fe 0%, #00f3ff 100%)",
-              boxShadow: "0 0 40px rgba(188,19,254,0.3)",
-            }}
-          >
-            Complete and Return to Hub
-          </button>
-        </motion.div>
-
-      </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </main>
     </div>
   );
-};
-
-export default InterviewReport;
+}
