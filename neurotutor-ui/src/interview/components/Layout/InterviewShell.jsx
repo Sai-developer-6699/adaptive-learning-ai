@@ -1,116 +1,110 @@
-import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import AvatarCanvas from "../Avatar/AvatarCanvas";
-import VoiceVisualizer from "../Voice/VoiceVisualizer";
-import VoiceStateGlow from "../Interview/VoiceStateGlow";
+import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
+import DigitalHumanCanvas from "../Avatar/DigitalHumanCanvas";
 import CurrentQuestion from "../Interview/CurrentQuestion";
 import InterviewControls from "../Interview/InterviewControls";
-import QuestionHistory from "../Interview/QuestionHistory";
+import LiveTranscriptPanel from "../Interview/LiveTranscriptPanel";
 import useInterviewStore from "../../stores/interviewStore";
 
-/**
- * InterviewShell — the master full-screen layout.
- *
- * Layout:
- * ┌────────────────────────────────────────┬──────────────┐
- * │                                        │              │
- * │          Avatar Area (flex-1)          │  Q History   │
- * │     • CurrentQuestion overlay (top)    │  Panel w-72  │
- * │     • AvatarCanvas (center, 3D)        │              │
- * │     • VoiceStateGlow (behind avatar)   │              │
- * │     • VoiceVisualizer (bottom edge)    │              │
- * ├────────────────────────────────────────┤              │
- * │          InterviewControls (h-28)      │              │
- * └────────────────────────────────────────┴──────────────┘
- *
- * The header is minimal: logo + LIVE badge + question counter only.
- */
-
 const LiveBadge = () => (
-  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/10 border border-red-500/25">
-    <motion.span
-      className="w-1.5 h-1.5 rounded-full bg-red-400"
-      animate={{ opacity: [1, 0.3, 1] }}
-      transition={{ duration: 1.4, repeat: Infinity }}
-    />
-    <span className="text-[10px] font-bold uppercase tracking-widest text-red-400">Live</span>
+  <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#B91C1C] border-2 border-[#0D111E] text-white">
+    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+    <span className="font-pixel text-[9px] tracking-wider">REC · LIVE</span>
   </div>
 );
 
+const formatDuration = (seconds) => {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+};
+
 const InterviewShell = () => {
+  const navigate = useNavigate();
   const company = useInterviewStore((s) => s.company);
+  const interviewType = useInterviewStore((s) => s.interviewType);
   const questions = useInterviewStore((s) => s.questions);
   const currentIndex = useInterviewStore((s) => s.currentQuestionIndex);
-  const completedCount = questions.filter((q) => q.completed).length;
-  const isPanelOpen = useInterviewStore((s) => s.isPanelOpen);
+  const endInterview = useInterviewStore((s) => s.endInterview);
+  const avatarLoadStatus = useInterviewStore((s) => s.avatarLoadStatus);
+  const sessionStartedAt = useInterviewStore((s) => s.sessionStartedAt);
+
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    const startTs = sessionStartedAt || Date.now();
+    const update = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startTs) / 1000)));
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [sessionStartedAt]);
+
+  const showActiveUI = avatarLoadStatus === "success";
+  const totalCount = Math.max(questions.length, 1);
+  const typeLabel = (interviewType || "technical").replace(/_/g, " ").toUpperCase();
+
+  const handleBack = async () => {
+    const hasCompleted = await endInterview();
+    if (!hasCompleted) {
+      navigate("/interview");
+    }
+  };
 
   return (
-    <div
-      className="fixed inset-0 flex flex-col overflow-hidden"
-      style={{ background: "#07070f", fontFamily: "Inter, sans-serif" }}
-    >
-      {/* ── Minimal Header ── */}
-      <header
-        className="flex items-center justify-between px-6 py-3 flex-shrink-0 z-30"
-        style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}
-      >
-        <div className="flex items-center gap-3">
-          <div className="w-7 h-7 bg-gradient-to-br from-cyan-400 to-blue-600 rounded-lg flex items-center justify-center text-black font-black text-sm">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[#F2F3FA] text-[#0D111E] font-sans">
+      {/* ── Top Video-Interview Header ── */}
+      <header className="bg-white border-b-2 border-[#0D111E] px-4 sm:px-6 h-14 flex items-center justify-between flex-shrink-0 z-30">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={handleBack}
+            title="Exit interview"
+            className="w-8 h-8 bg-white border-2 border-[#0D111E] shadow-[2px_2px_0_#0D111E] hover:bg-[#F2F3FA] flex items-center justify-center transition-colors flex-shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-[#0D111E]" />
+          </button>
+
+          <div className="w-7 h-7 bg-[#162BF5] border-2 border-[#0D111E] flex items-center justify-center text-white font-pixel text-xs flex-shrink-0">
             N
           </div>
-          <span className="text-white/60 text-sm font-medium">
-            AI Interview
-            {company && <span className="text-white/30 ml-1.5">· {company}</span>}
+
+          <span className="font-arcade font-bold text-sm sm:text-base uppercase tracking-wide text-[#0D111E] truncate">
+            AI INTERVIEW · {company ? `${company.toUpperCase()} · ` : ""}{typeLabel}
           </span>
         </div>
 
-        <div className="flex items-center gap-4">
-          {/* Question progress */}
-          {questions.length > 0 && (
-            <span className="text-white/25 text-xs font-mono">
-              {completedCount}/{questions.length}
+        <div className="flex items-center gap-2.5 flex-shrink-0">
+          <div className="hidden sm:block bg-white border-2 border-[#0D111E] px-2.5 py-1 font-pixel text-[10px] text-[#0D111E] tabular-nums">
+            {formatDuration(elapsedSeconds)}
+          </div>
+          {questions.length > 0 && showActiveUI && (
+            <span className="font-pixel text-[10px] text-[#0D111E] tabular-nums px-1">
+              Q{String(currentIndex + 1).padStart(2, "0")} / {String(totalCount).padStart(2, "0")}
             </span>
           )}
           <LiveBadge />
         </div>
       </header>
 
-      {/* ── Main area ── */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* ── Avatar + controls column ── */}
-        <div className="flex flex-col flex-1 overflow-hidden relative">
-          {/* Avatar viewport */}
-          <div className="relative flex-1 overflow-hidden">
-            {/* State glow ring (positioned behind avatar) */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
-              <VoiceStateGlow />
-            </div>
-
-            {/* Three.js canvas */}
-            <div className="absolute inset-0 z-10">
-              <AvatarCanvas />
-            </div>
-
-            {/* Question text overlay */}
-            <div className="absolute inset-0 z-20 pointer-events-none">
-              <CurrentQuestion />
-            </div>
-
-            {/* Waveform — sits at the bottom of the avatar area */}
-            <div className="absolute bottom-0 left-0 right-0 z-20 px-8 pb-2">
-              <VoiceVisualizer />
-            </div>
+      {/* ── Main Interview Studio Workspace ── */}
+      <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+        <div className="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-h-full">
+          {/* Left Stage: Expanded Avatar Video Viewport + Active Prompt + Controls */}
+          <div className="lg:col-span-8 flex flex-col justify-between gap-4 min-w-0">
+            <DigitalHumanCanvas />
+            {showActiveUI && <CurrentQuestion />}
+            {showActiveUI && <InterviewControls />}
           </div>
 
-          {/* Controls bar */}
-          <div className="flex-shrink-0 z-30">
-            <InterviewControls />
-          </div>
-        </div>
-
-        {/* ── Question history panel (right) ── */}
-        <div className="flex-shrink-0 relative z-30">
-          <QuestionHistory />
+          {/* Right Sidebar: Live Transcript + Real-Time Signals + Progress */}
+          {showActiveUI && (
+            <div className="lg:col-span-4 min-w-0">
+              <LiveTranscriptPanel />
+            </div>
+          )}
         </div>
       </div>
     </div>
