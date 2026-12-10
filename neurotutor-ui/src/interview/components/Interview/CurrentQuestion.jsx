@@ -1,114 +1,130 @@
-import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useState } from "react";
+import { motion as Motion } from "framer-motion";
+import { Code2 } from "lucide-react";
 import useInterviewStore from "../../stores/interviewStore";
-
-/**
- * CurrentQuestion — displays the current interview question as a
- * centered text overlay at the top of the avatar area.
- *
- * Appears when the avatar is speaking (AI is asking the question),
- * then fades to a subtle reminder during the user's listening/speaking turn.
- */
 
 const CurrentQuestion = () => {
   const voiceState = useInterviewStore((s) => s.voiceState);
   const questions = useInterviewStore((s) => s.questions);
   const currentIndex = useInterviewStore((s) => s.currentQuestionIndex);
   const warningMessage = useInterviewStore((s) => s.warningMessage);
+  const isInterviewEnded = useInterviewStore((s) => s.isInterviewEnded);
+  const submitTextResponse = useInterviewStore((s) => s.submitTextResponse);
+
+  const [showScratchpad, setShowScratchpad] = useState(false);
+  const [scratchNotes, setScratchNotes] = useState("");
 
   const currentQ = questions[currentIndex];
   if (!currentQ) return null;
 
-  const isSpeaking = voiceState === "speaking";
-  const isListening = voiceState === "listening";
-  const isThinking = voiceState === "thinking";
+  const statusText =
+    voiceState === "listening"
+      ? "LISTENING TO YOUR RESPONSE…"
+      : voiceState === "thinking"
+        ? "DANIEL IS ANALYZING YOUR ANSWER…"
+        : voiceState === "speaking"
+          ? "DANIEL IS SPEAKING…"
+          : "CLICK ANSWER QUESTION OR USE SCRATCHPAD";
+
+  const handleSubmitScratchpad = async () => {
+    const trimmed = scratchNotes.trim();
+    if (!trimmed || voiceState === "thinking" || isInterviewEnded) return;
+    const words = trimmed.split(/\s+/).length;
+    setScratchNotes("");
+    setShowScratchpad(false);
+    await submitTextResponse(trimmed, Math.max(10, words * 0.5));
+  };
 
   return (
-    <div className="absolute top-6 left-1/2 -translate-x-1/2 w-[90%] max-w-xl bg-white/[0.03] border border-white/5 backdrop-blur-md px-6 py-4 rounded-2xl flex flex-col items-center shadow-2xl z-20 pointer-events-auto">
-      {/* Question number badge */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex items-center gap-2 mb-2.5"
-      >
-        <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/30">
-          Question {currentIndex + 1} of {questions.length}
-        </span>
-      </motion.div>
+    <div className="w-full bg-white border-2 border-[#0D111E] shadow-[6px_6px_0_#0D111E] px-5 py-4 flex flex-col gap-3">
+      {/* Top Meta Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="bg-[#162BF5] text-white border border-[#0D111E] px-2.5 py-1 font-pixel text-[9px] tracking-wider uppercase">
+            ACTIVE PROMPT · {currentQ.category ? String(currentQ.category).replace(/_/g, " ") : "GENERAL"}
+          </span>
+          {currentQ.difficulty && (
+            <span className="bg-[#F4F6FD] text-[#0D111E] border border-[#0D111E] px-2 py-1 font-pixel text-[9px] uppercase">
+              {currentQ.difficulty}
+            </span>
+          )}
+          <span className="font-pixel text-[9px] text-[#4B5568] uppercase tracking-wider">
+            Q{currentIndex + 1}/{questions.length}
+          </span>
+        </div>
 
-      {/* The question text */}
-      <AnimatePresence mode="wait">
-        <motion.p
-          key={currentQ.id}
-          initial={{ opacity: 0, y: 12, filter: "blur(4px)" }}
-          animate={{
-            opacity: isListening || isThinking ? 0.45 : 1,
-            y: 0,
-            filter: "blur(0px)",
-          }}
-          exit={{ opacity: 0, y: -8, filter: "blur(4px)" }}
-          transition={{ duration: 0.55, ease: "easeOut" }}
-          className="text-center font-medium leading-relaxed max-w-lg text-white/90"
-          style={{
-            fontSize: "0.95rem",
-            textShadow: isSpeaking ? "0 0 30px rgba(255,255,255,0.15)" : "none",
-          }}
+        <button
+          type="button"
+          onClick={() => setShowScratchpad((v) => !v)}
+          className={`flex items-center gap-1.5 px-2.5 py-1 border-2 border-[#0D111E] shadow-[2px_2px_0_#0D111E] font-pixel text-[9px] transition-colors ${
+            showScratchpad ? "bg-[#C9F61C] text-[#0D111E]" : "bg-white text-[#0D111E] hover:bg-[#F2F3FA]"
+          }`}
         >
-          {currentQ.text}
-        </motion.p>
-      </AnimatePresence>
+          <Code2 className="w-3.5 h-3.5" />
+          <span>SCRATCHPAD</span>
+        </button>
+      </div>
 
-      {/* Status hint — no labels, just a tiny state dot */}
-      <motion.div
-        className="mt-4 flex items-center gap-2"
-        animate={{ opacity: 1 }}
+      {/* Question Prompt Text */}
+      <Motion.p
+        key={currentQ.id}
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: "easeOut" }}
+        className="font-arcade font-bold text-base sm:text-xl text-[#0D111E] leading-snug"
       >
-        {voiceState === "idle" && (
-          <motion.div
-            className="flex items-center gap-1.5 text-xs text-white/25 font-medium"
-            animate={{ opacity: [0.5, 0.9, 0.5] }}
-            transition={{ duration: 2, repeat: Infinity }}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-white/30 inline-block" />
-            Press to respond
-          </motion.div>
-        )}
-        {voiceState === "listening" && (
-          <motion.div
-            className="flex items-center gap-1.5 text-xs text-cyan-400/70 font-medium"
-            animate={{ opacity: [0.6, 1, 0.6] }}
-            transition={{ duration: 1, repeat: Infinity }}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 inline-block animate-pulse" />
-            Listening…
-          </motion.div>
-        )}
-        {voiceState === "thinking" && (
-          <motion.div className="flex items-center gap-1.5 text-xs text-amber-400/70 font-medium">
-            <motion.span
-              className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block"
-              animate={{ opacity: [0.4, 1, 0.4] }}
-              transition={{ duration: 0.8, repeat: Infinity }}
-            />
-            Processing…
-          </motion.div>
-        )}
-      </motion.div>
+        {currentQ.text}
+      </Motion.p>
 
-      {/* Warning Message Toast */}
-      <AnimatePresence>
-        {warningMessage && (
-          <motion.div
-            initial={{ opacity: 0, y: -20, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -10, scale: 0.95 }}
-            className="mt-4 px-4 py-2.5 rounded-xl border border-red-500/20 bg-red-500/10 backdrop-blur-md flex items-center gap-2 pointer-events-auto shadow-lg"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
-            <span className="text-red-300 text-xs font-semibold">{warningMessage}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Expandable Technical Scratchpad / Notes */}
+      {showScratchpad && (
+        <div className="border-t-2 border-[#E2E6F2] pt-3 flex flex-col gap-2">
+          <textarea
+            rows={3}
+            value={scratchNotes}
+            onChange={(e) => setScratchNotes(e.target.value)}
+            disabled={voiceState === "thinking" || isInterviewEnded}
+            placeholder="Draft key points, architecture notes, or pseudocode here — submit directly as your answer or keep as talking notes…"
+            className="w-full p-2.5 border-2 border-[#0D111E] bg-[#F4F6FD] font-mono text-xs text-[#0D111E] focus:outline-none focus:bg-white"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-pixel text-[8px] text-[#4B5568]">
+              SCRATCHPAD NOTES ARE SUBMITTED ONLY WHEN YOU CLICK SUBMIT
+            </span>
+            <button
+              type="button"
+              onClick={handleSubmitScratchpad}
+              disabled={!scratchNotes.trim() || voiceState === "thinking" || isInterviewEnded}
+              className="px-3.5 py-1.5 bg-[#162BF5] text-white border-2 border-[#0D111E] shadow-[2px_2px_0_#0D111E] font-pixel text-[9px] disabled:opacity-45"
+            >
+              {voiceState === "thinking" ? "EVALUATING…" : "SUBMIT AS ANSWER →"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Voice / State Cue */}
+      <div className="flex items-center justify-between gap-2 text-[9px] font-pixel tracking-wider text-[#4B5568]">
+        <div className="flex items-center gap-2">
+          {voiceState === "listening" && (
+            <span className="w-2 h-2 bg-[#162BF5] inline-block animate-pulse" />
+          )}
+          {voiceState === "thinking" && (
+            <span className="w-2 h-2 bg-[#F59E0B] inline-block animate-pulse" />
+          )}
+          {voiceState === "speaking" && (
+            <span className="w-2 h-2 bg-[#C9F61C] border border-[#0D111E] inline-block animate-pulse" />
+          )}
+          <span>{statusText}</span>
+        </div>
+      </div>
+
+      {/* Warning Toast */}
+      {warningMessage && (
+        <div className="px-3.5 py-2 border-2 border-[#0D111E] bg-[#FEE2E2] text-[#991B1B] font-pixel text-[9px]">
+          {warningMessage}
+        </div>
+      )}
     </div>
   );
 };
