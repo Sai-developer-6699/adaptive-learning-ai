@@ -20,7 +20,7 @@ const useInterviewFlow = () => {
   const isHandsFree = useInterviewStore((s) => s.isHandsFree);
   const registerWebSocketSend = useInterviewStore((s) => s.registerWebSocketSend);
 
-  const { playSpeechSynthesis, playAudioFromUrl, stopAllAudio } = useAudio();
+  const { playSpeechSynthesis, playAudioFromUrl, prefetchAudioUrl, stopAllAudio } = useAudio();
   const { isRecording, startRecording, stopRecording } = useMicrophone();
   
   // ── 1. WebSocket connection ──
@@ -38,6 +38,18 @@ const useInterviewFlow = () => {
   const currentQ = questions[currentIndex];
   const playbackStartTimeRef = useRef(0);
   const speechCancelledRef = useRef(false);
+  const wsTurnActiveRef = useRef(false);
+  const spokenTurnKeyRef = useRef(null);
+
+  // Prefetch neural audio URL immediately while avatar studio loads
+  useEffect(() => {
+    if (isRealAPIActive && currentQuestionAudioUrl) {
+      const fullAudioUrl = currentQuestionAudioUrl.startsWith("http")
+        ? currentQuestionAudioUrl
+        : `http://127.0.0.1:8000${currentQuestionAudioUrl}`;
+      prefetchAudioUrl(fullAudioUrl);
+    }
+  }, [isRealAPIActive, currentQuestionAudioUrl, prefetchAudioUrl]);
 
   // ── 1.5 Microphone Controls ──
   const startListening = useCallback(() => {
@@ -86,57 +98,65 @@ const useInterviewFlow = () => {
 
   // ── 2. Playback sequence logic (acknowledgment -> pause -> question) ──
   const playConversationalTurn = useCallback(async (acknowledgment, questionText, audioUrl) => {
-    if (sessionStatus !== "active") return;
-    
-    stopAllAudio();
-    speechCancelledRef.current = false;
-    playbackStartTimeRef.current = Date.now();
-
-    // If backend neural audio is available, play it directly
-    if (audioUrl) {
-      console.log(`[useInterviewFlow] 🔊 Playing pre-rendered neural voice: ${audioUrl}`);
-      useInterviewStore.setState({ isAcknowledging: false, voiceState: "speaking" });
-      const fullUrl = audioUrl.startsWith("http") ? audioUrl : `http://127.0.0.1:8000${audioUrl}`;
-      await playAudioFromUrlAsync(fullUrl);
-      
-      if (speechCancelledRef.current) return;
-      setVoiceState("idle");
+    if (sessionStatus !== "active") {
+      wsTurnActiveRef.current = false;
       return;
     }
 
-    // Step A: Play Acknowledgment (Browser Fallback)
-    if (acknowledgment) {
-      console.log(`[useInterviewFlow] 🔊 Playing acknowledgment: "${acknowledgment}"`);
-      useInterviewStore.setState({ isAcknowledging: true, voiceState: "speaking" });
-      await playSpeechSynthesisAsync(acknowledgment);
-      
+    try {
+      stopAllAudio();
+      speechCancelledRef.current = false;
+      playbackStartTimeRef.current = Date.now();
+
+      // If backend neural audio is available, play it directly
+      if (audioUrl) {
+        console.log(`[useInterviewFlow] 🔊 Playing pre-rendered neural voice: ${audioUrl}`);
+        useInterviewStore.setState({ isAcknowledging: false, voiceState: "speaking" });
+        const fullUrl = audioUrl.startsWith("http") ? audioUrl : `http://127.0.0.1:8000${audioUrl}`;
+        await playAudioFromUrlAsync(fullUrl);
+        
+        if (speechCancelledRef.current) return;
+        setVoiceState("idle");
+        return;
+      }
+
+      // Step A: Play Acknowledgment (Browser Fallback)
+      if (acknowledgment) {
+        console.log(`[useInterviewFlow] 🔊 Playing acknowledgment: "${acknowledgment}"`);
+        useInterviewStore.setState({ isAcknowledging: true, voiceState: "speaking" });
+        await playSpeechSynthesisAsync(acknowledgment);
+        
+        if (speechCancelledRef.current) return;
+        
+        // Natural 600ms breathing/thinking pause between acknowledgment and question
+        useInterviewStore.setState({ isAcknowledging: false, voiceState: "thinking" });
+        await new Promise((r) => setTimeout(r, 600));
+      }
+
       if (speechCancelledRef.current) return;
+
+      // Step B: Play Question text (Browser Fallback)
+      console.log(`[useInterviewFlow] 🔊 Playing question: "${questionText}"`);
+      useInterviewStore.setState({ isAcknowledging: false, voiceState: "speaking" });
       
-      // Natural 600ms breathing/thinking pause between acknowledgment and question
-      useInterviewStore.setState({ isAcknowledging: false, voiceState: "thinking" });
-      await new Promise((r) => setTimeout(r, 600));
+      playbackStartTimeRef.current = Date.now();
+      await playSpeechSynthesisAsync(questionText);
+
+      if (speechCancelledRef.current) return;
+
+      // Transition to waiting/idle state
+      console.log(`[useInterviewFlow] 🔊 Turn playback completed.`);
+      setVoiceState("idle");
+    } finally {
+      wsTurnActiveRef.current = false;
     }
-
-    if (speechCancelledRef.current) return;
-
-    // Step B: Play Question text (Browser Fallback)
-    console.log(`[useInterviewFlow] 🔊 Playing question: "${questionText}"`);
-    useInterviewStore.setState({ isAcknowledging: false, voiceState: "speaking" });
-    
-    playbackStartTimeRef.current = Date.now();
-    await playSpeechSynthesisAsync(questionText);
-
-    if (speechCancelledRef.current) return;
-
-    // Transition to waiting/idle state
-    console.log(`[useInterviewFlow] 🔊 Turn playback completed.`);
-    setVoiceState("idle");
   }, [sessionStatus, stopAllAudio, playSpeechSynthesisAsync, playAudioFromUrlAsync, setVoiceState]);
 
   // Hook up callback in the store so WebSocket handler can trigger it
   useEffect(() => {
     useInterviewStore.setState({
       onNextQuestionReady: (acknowledgment, questionText, audioUrl) => {
+        wsTurnActiveRef.current = true;
         playConversationalTurn(acknowledgment, questionText, audioUrl);
       }
     });
@@ -145,16 +165,24 @@ const useInterviewFlow = () => {
     };
   }, [playConversationalTurn]);
 
-  // ── 3. Auto-play question audio when voiceState changes to "speaking" (for initial question/HTTP fallback) ──
+  // ── 3. Auto-play question audio once avatar has rendered & voiceState enters speaking ──
   useEffect(() => {
-    if (voiceState !== "speaking" || !currentQ || sessionStatus !== "active" || avatarLoadStatus !== "success") return;
+    if (voiceState !== "speaking") {
+      spokenTurnKeyRef.current = null;
+      return;
+    }
 
-    // Skip if we are already playing via WebSocket callbacks
-    if (useInterviewStore.getState().onNextQuestionReady && isConnected) return;
+    if (!currentQ || sessionStatus !== "active" || avatarLoadStatus !== "success") return;
 
-    console.log(`[useInterviewFlow] 🔊 Auto-play fallback triggered for question: "${currentQ.text.slice(0, 40)}..."`);
+    // Skip if this turn is already being played via WebSocket TURN_COMPLETED callback
+    if (wsTurnActiveRef.current) return;
+
+    const turnKey = `${currentQ.id}:${currentQuestionAudioUrl || currentQ.text}`;
+    if (spokenTurnKeyRef.current === turnKey) return;
+    spokenTurnKeyRef.current = turnKey;
 
     const handleSpeechEnd = () => {
+      spokenTurnKeyRef.current = null;
       setVoiceState("idle");
     };
 
@@ -171,6 +199,7 @@ const useInterviewFlow = () => {
 
     return () => {
       speechCancelledRef.current = true;
+      spokenTurnKeyRef.current = null;
       stopAllAudio();
     };
   }, [
@@ -184,7 +213,6 @@ const useInterviewFlow = () => {
     playSpeechSynthesis,
     stopAllAudio,
     setVoiceState,
-    isConnected
   ]);
 
   // ── 4. Hands-Free Mode Auto-Listen Trigger ──

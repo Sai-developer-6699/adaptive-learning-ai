@@ -1,37 +1,101 @@
 import { useRef, useEffect, useCallback } from "react";
 import useInterviewStore from "../stores/interviewStore";
+import { generateVisemesFromText } from "../utils/visemeGenerator";
 
-// Keep track of active audio nodes globally to prevent overlap
+// Keep track of active audio nodes & decoded buffer cache globally
 let activeAudioSource = null;
 let activeUtterance = null;
+const decodedAudioCache = new Map();
+const inFlightAudioFetches = new Map();
 
 const useAudio = () => {
   const voiceState = useInterviewStore((s) => s.voiceState);
   const setAudioLevel = useInterviewStore((s) => s.setAudioLevel);
+  const setSpeechPlayback = useInterviewStore((s) => s.setSpeechPlayback);
+  const clearSpeechPlayback = useInterviewStore((s) => s.clearSpeechPlayback);
 
   const audioContextRef = useRef(null);
   const analyserRef = useRef(null);
   const animFrameRef = useRef(null);
   const mockOscRef = useRef(0);
   const textUpdateIntervalRef = useRef(null);
-
+  const playbackTokenRef = useRef(0);
+  const abortControllerRef = useRef(null);
   const speechCancelledRef = useRef(false);
 
-  // ── Initialise AudioContext ─────────────────────────────────────────────
+  // ── Initialise AudioContext once ────────────────────────────────────────
   const initAudio = useCallback(() => {
-    if (audioContextRef.current) return;
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    analyserRef.current = analyser;
-    audioContextRef.current = ctx;
+    if (!audioContextRef.current) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx({ latencyHint: "interactive" });
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      // Connect analyser -> destination once to prevent stacking gain across turns
+      analyser.connect(ctx.destination);
+      analyserRef.current = analyser;
+      audioContextRef.current = ctx;
+    }
+    if (audioContextRef.current.state === "suspended") {
+      audioContextRef.current.resume().catch(() => {});
+    }
+    return audioContextRef.current;
   }, []);
+
+  // ── Decode URL to AudioBuffer with caching & deduplication ─────────────
+  const loadAudioBuffer = useCallback(
+    async (url, signal) => {
+      if (decodedAudioCache.has(url)) {
+        return decodedAudioCache.get(url);
+      }
+
+      const ctx = initAudio();
+      let promise = inFlightAudioFetches.get(url);
+      if (!promise) {
+        promise = fetch(url, { signal, cache: "force-cache" })
+          .then((res) => {
+            if (!res.ok) throw new Error(`Audio fetch failed (${res.status})`);
+            return res.arrayBuffer();
+          })
+          .then((arrBuf) => ctx.decodeAudioData(arrBuf))
+          .then((decoded) => {
+            if (decodedAudioCache.size > 24) {
+              const oldest = decodedAudioCache.keys().next().value;
+              decodedAudioCache.delete(oldest);
+            }
+            decodedAudioCache.set(url, decoded);
+            inFlightAudioFetches.delete(url);
+            return decoded;
+          })
+          .catch((err) => {
+            inFlightAudioFetches.delete(url);
+            throw err;
+          });
+        inFlightAudioFetches.set(url, promise);
+      }
+      return promise;
+    },
+    [initAudio]
+  );
+
+  // ── Prefetch next question audio silently before speech triggers ────────
+  const prefetchAudioUrl = useCallback(
+    (url) => {
+      if (!url || decodedAudioCache.has(url) || inFlightAudioFetches.has(url)) return;
+      loadAudioBuffer(url).catch(() => {});
+    },
+    [loadAudioBuffer]
+  );
 
   // ── Stop all active speech & audio ──────────────────────────────────────
   const stopAllAudio = useCallback(() => {
     speechCancelledRef.current = true;
-    
-    // 1. Cancel speech synthesis
+    playbackTokenRef.current += 1;
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -43,204 +107,220 @@ const useAudio = () => {
       textUpdateIntervalRef.current = null;
     }
 
-    // 2. Stop audio buffer source
     if (activeAudioSource) {
       try {
+        activeAudioSource.onended = null;
         activeAudioSource.stop();
-      } catch (e) {}
+        activeAudioSource.disconnect();
+      } catch {
+        // Ignore already-stopped source errors
+      }
       activeAudioSource = null;
     }
-  }, []);
+    setAudioLevel(0);
+    clearSpeechPlayback();
+  }, [clearSpeechPlayback, setAudioLevel]);
 
-  // ── Play back via browser TTS (Speech Synthesis) ─────────────────────────
-  const playSpeechSynthesis = useCallback((text, onEnd) => {
-    stopAllAudio();
-    speechCancelledRef.current = false;
+  // ── Play back via browser TTS (Speech Synthesis fallback) ─────────────────
+  const playSpeechSynthesis = useCallback(
+    (text, onEnd) => {
+      stopAllAudio();
+      speechCancelledRef.current = false;
+      const myToken = ++playbackTokenRef.current;
 
-    if (!window.speechSynthesis) {
-      console.warn("[useAudio] ⚠️ SpeechSynthesis is not supported in this browser.");
-      if (onEnd) onEnd();
-      return;
-    }
-
-    // Force-resume SpeechSynthesis queue if it is currently paused
-    if (window.speechSynthesis.paused) {
-      console.log("[useAudio] 🔊 SpeechSynthesis was paused. Resuming queue.");
-      window.speechSynthesis.resume();
-    }
-
-    // Start audio context if suspended
-    if (audioContextRef.current && audioContextRef.current.state === "suspended") {
-      audioContextRef.current.resume();
-    }
-
-    // Split paragraphs into sentences for natural phrasing and pauses
-    const sentences = text.split(/(?<=[.?!])\s+/).filter(Boolean);
-    let currentIndex = 0;
-
-    const playNextSentence = () => {
-      if (speechCancelledRef.current) return;
-
-      if (currentIndex >= sentences.length) {
-        console.log("[useAudio] 🔊 Full SpeechSynthesis sequence completed.");
-        setAudioLevel(0);
+      if (!window.speechSynthesis) {
         if (onEnd) onEnd();
         return;
       }
 
-      const sentenceText = sentences[currentIndex];
-      const utterance = new SpeechSynthesisUtterance(sentenceText);
-      activeUtterance = utterance;
-
-      // Select high-quality natural or Google neural voices if available
-      const voices = window.speechSynthesis.getVoices();
-      const preferredVoice =
-        voices.find((v) => v.name.includes("Online (Natural)")) ||
-        voices.find((v) => v.name.includes("Natural")) ||
-        voices.find((v) => v.name.includes("Google US English")) ||
-        voices.find((v) => v.name.includes("Neural")) ||
-        voices.find((v) => v.lang.startsWith("en-US")) ||
-        voices[0];
-
-      if (preferredVoice) {
-        utterance.voice = preferredVoice;
-        console.log(`[useAudio] 🔊 Sentence ${currentIndex + 1}/${sentences.length} using voice: ${preferredVoice.name}`);
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
       }
 
-      // Natural conversational pacing parameters
-      utterance.rate = 0.98; // slightly relaxed rate to sound thoughtful
-      utterance.pitch = 1.0;
+      initAudio();
 
-      // Update mouth animation based on word boundaries
-      utterance.onboundary = (e) => {
-        if (speechCancelledRef.current) return;
-        if (e.name === "word") {
-          // Speak level simulation
-          setAudioLevel(0.45 + Math.random() * 0.45);
-          setTimeout(() => {
-            if (!speechCancelledRef.current) setAudioLevel(0.08 + Math.random() * 0.12);
-          }, 150);
-        }
-      };
+      const sentences = (text || "").split(/(?<=[.?!])\s+/).filter(Boolean);
+      let currentIndex = 0;
 
-      utterance.onend = () => {
-        if (speechCancelledRef.current) return;
-        
-        // Decay mouth movement during pauses
-        setAudioLevel(0);
-        currentIndex++;
+      const playNextSentence = () => {
+        if (speechCancelledRef.current || myToken !== playbackTokenRef.current) return;
 
-        // Calculate conversational pause duration based on punctuation
-        let pauseMs = 500; // default pause between statements
-        if (sentenceText.endsWith("?")) {
-          pauseMs = 900; // longer pause after a question to let it sink in
-        } else if (sentenceText.endsWith("!")) {
-          pauseMs = 700;
+        if (currentIndex >= sentences.length) {
+          setAudioLevel(0);
+          if (onEnd) onEnd();
+          return;
         }
 
-        // Wait before starting the next sentence
-        textUpdateIntervalRef.current = setTimeout(playNextSentence, pauseMs);
-      };
+        const sentenceText = sentences[currentIndex];
+        const utterance = new SpeechSynthesisUtterance(sentenceText);
+        activeUtterance = utterance;
 
-      utterance.onerror = (err) => {
-        if (err.error === "interrupted" || speechCancelledRef.current) return;
-        console.warn("[useAudio] 🔊 SpeechSynthesis sentence error:", err.error || err);
-        setAudioLevel(0);
-        currentIndex++;
-        textUpdateIntervalRef.current = setTimeout(playNextSentence, 250);
-      };
+        const voices = window.speechSynthesis.getVoices();
+        const preferredVoice =
+          voices.find((v) => /Daniel|Guy|Ryan|David|Mark|Male/i.test(v.name) && v.lang.startsWith("en")) ||
+          voices.find((v) => v.name.includes("Online (Natural)") && v.lang.startsWith("en")) ||
+          voices.find((v) => v.name.includes("Natural") && v.lang.startsWith("en")) ||
+          voices.find((v) => v.lang.startsWith("en-US")) ||
+          voices[0];
 
-      // Set a backup timer for this specific sentence to avoid getting hung
-      const sentenceWords = sentenceText.split(" ").length;
-      const durationEstimate = (sentenceWords * 900) + 4000;
-      
-      textUpdateIntervalRef.current = setTimeout(() => {
-        if (activeUtterance === utterance && !speechCancelledRef.current) {
-          console.warn("[useAudio] ⚠️ Sentence timeout triggered. Force skipping to next sentence.");
-          window.speechSynthesis.cancel();
+        if (preferredVoice) {
+          utterance.voice = preferredVoice;
+        }
+
+        utterance.rate = 0.98;
+        utterance.pitch = 1.0;
+
+        utterance.onboundary = (e) => {
+          if (speechCancelledRef.current || myToken !== playbackTokenRef.current) return;
+          if (e.name === "word") {
+            setAudioLevel(0.45 + Math.random() * 0.4);
+            setTimeout(() => {
+              if (!speechCancelledRef.current && myToken === playbackTokenRef.current) {
+                setAudioLevel(0.1 + Math.random() * 0.12);
+              }
+            }, 140);
+          }
+        };
+
+        utterance.onend = () => {
+          if (speechCancelledRef.current || myToken !== playbackTokenRef.current) return;
           setAudioLevel(0);
           currentIndex++;
-          playNextSentence();
-        }
-      }, durationEstimate);
+          const pauseMs = sentenceText.endsWith("?") ? 750 : sentenceText.endsWith("!") ? 550 : 400;
+          textUpdateIntervalRef.current = setTimeout(playNextSentence, pauseMs);
+        };
 
-      window.speechSynthesis.speak(utterance);
-    };
+        utterance.onerror = (err) => {
+          if (err.error === "interrupted" || speechCancelledRef.current || myToken !== playbackTokenRef.current) return;
+          setAudioLevel(0);
+          currentIndex++;
+          textUpdateIntervalRef.current = setTimeout(playNextSentence, 200);
+        };
 
-    // Kick off the sentence sequence
-    playNextSentence();
-  }, [stopAllAudio, setAudioLevel]);
+        const sentenceWords = sentenceText.split(" ").length;
+        const durationEstimate = sentenceWords * 900 + 4000;
+        textUpdateIntervalRef.current = setTimeout(() => {
+          if (activeUtterance === utterance && !speechCancelledRef.current && myToken === playbackTokenRef.current) {
+            window.speechSynthesis.cancel();
+            setAudioLevel(0);
+            currentIndex++;
+            playNextSentence();
+          }
+        }, durationEstimate);
 
-  // ── Play back WAV file from API url ─────────────────────────────────────
-  const playAudioFromUrl = useCallback(async (url, onEnd) => {
-    stopAllAudio();
-    initAudio();
+        const sentenceDurationMs = Math.max(900, sentenceText.split(/\s+/).filter(Boolean).length * 420);
+        setSpeechPlayback({
+          startPerfMs: performance.now(),
+          durationMs: sentenceDurationMs,
+          visemes: generateVisemesFromText(sentenceText, sentenceDurationMs),
+          source: "speech_synthesis",
+        });
 
-    try {
-      const response = await fetch(url);
-      const arrayBuffer = await response.arrayBuffer();
-      
-      if (!audioContextRef.current) return;
-      const audioBuffer = await audioContextRef.current.decodeAudioData(arrayBuffer);
-
-      const source = audioContextRef.current.createBufferSource();
-      source.buffer = audioBuffer;
-
-      // Connect: source -> analyser -> speakers
-      source.connect(analyserRef.current);
-      analyserRef.current.connect(audioContextRef.current.destination);
-
-      activeAudioSource = source;
-
-      source.onended = () => {
-        setAudioLevel(0);
-        if (onEnd) onEnd();
+        window.speechSynthesis.speak(utterance);
       };
 
-      if (audioContextRef.current.state === "suspended") {
-        await audioContextRef.current.resume();
-      }
+      playNextSentence();
+    },
+    [initAudio, stopAllAudio, setAudioLevel, setSpeechPlayback]
+  );
 
-      source.start(0);
-    } catch (error) {
-      console.error("Error playing audio URL:", error);
-      // Fallback to Speech Synthesis if url fails or returns 404
-      const currentQText = useInterviewStore.getState().questions[useInterviewStore.getState().currentQuestionIndex]?.text;
-      if (currentQText) {
-        playSpeechSynthesis(currentQText, onEnd);
-      } else if (onEnd) {
-        onEnd();
-      }
-    }
-  }, [initAudio, stopAllAudio, setAudioLevel, playSpeechSynthesis]);
+  // ── Play back WAV file from API URL with strict race-cancellation ─────
+  const playAudioFromUrl = useCallback(
+    async (url, onEnd) => {
+      stopAllAudio();
+      speechCancelledRef.current = false;
+      const myToken = ++playbackTokenRef.current;
 
-  // ── Real-time Analyser loop ─────────────────────────────────────────────
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      try {
+        const ctx = initAudio();
+        const audioBuffer = await loadAudioBuffer(url, controller.signal);
+
+        if (speechCancelledRef.current || myToken !== playbackTokenRef.current) {
+          return;
+        }
+
+        if (ctx.state === "suspended") {
+          await ctx.resume();
+        }
+
+        if (speechCancelledRef.current || myToken !== playbackTokenRef.current) {
+          return;
+        }
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(analyserRef.current);
+        activeAudioSource = source;
+
+        const stateSnap = useInterviewStore.getState();
+        const spokenText = stateSnap.isAcknowledging
+          ? stateSnap.acknowledgmentText
+          : stateSnap.questions?.[stateSnap.currentQuestionIndex]?.text || "";
+        const durationMs = Math.max(400, (audioBuffer.duration || 2) * 1000);
+        setSpeechPlayback({
+          startPerfMs: performance.now(),
+          durationMs,
+          visemes: generateVisemesFromText(spokenText, durationMs),
+          source: "groq_orpheus",
+        });
+
+        source.onended = () => {
+          if (activeAudioSource === source) {
+            activeAudioSource = null;
+          }
+          if (myToken !== playbackTokenRef.current) return;
+          setAudioLevel(0);
+          clearSpeechPlayback();
+          if (onEnd) onEnd();
+        };
+
+        source.start(0);
+      } catch (error) {
+        if (error?.name === "AbortError" || myToken !== playbackTokenRef.current) {
+          return;
+        }
+        console.error("Error playing audio URL:", error);
+        const snap = useInterviewStore.getState();
+        const currentQText = snap.questions?.[snap.currentQuestionIndex]?.text;
+        if (currentQText) {
+          playSpeechSynthesis(currentQText, onEnd);
+        } else if (onEnd) {
+          onEnd();
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+      }
+    },
+    [initAudio, loadAudioBuffer, stopAllAudio, setAudioLevel, setSpeechPlayback, clearSpeechPlayback, playSpeechSynthesis]
+  );
+
+  // ── Real-time Analyser loop (checks activeAudioSource live every frame) ─
   useEffect(() => {
-    const isPlayingRealAudio = !!activeAudioSource;
     const isListening = voiceState === "listening";
 
     const tick = () => {
-      if (isPlayingRealAudio && analyserRef.current) {
-        // Read real amplitude from buffer playing
+      if (activeAudioSource && analyserRef.current) {
         const bufferLength = analyserRef.current.frequencyBinCount;
         const dataArray = new Uint8Array(bufferLength);
         analyserRef.current.getByteTimeDomainData(dataArray);
 
-        // Calculate root-mean-square (RMS) for amplitude
         let sum = 0;
         for (let i = 0; i < bufferLength; i++) {
           const val = (dataArray[i] - 128) / 128;
           sum += val * val;
         }
         const rms = Math.sqrt(sum / bufferLength);
-        setAudioLevel(Math.min(rms * 4.5, 1)); // scale up for visual effect
+        setAudioLevel(Math.min(rms * 4.5, 1));
       } else if (isListening) {
-        // Soft pulsing for mic listening state
         mockOscRef.current += 0.035;
         const baseLevel = 0.2 + Math.sin(mockOscRef.current) * 0.1;
         setAudioLevel(Math.max(0, Math.min(1, baseLevel + (Math.random() - 0.5) * 0.04)));
       } else if (voiceState !== "speaking") {
-        // Decay
         setAudioLevel((prev) => {
           const next = prev * 0.85;
           return next < 0.01 ? 0 : next;
@@ -266,6 +346,7 @@ const useAudio = () => {
 
   return {
     initAudio,
+    prefetchAudioUrl,
     stopAllAudio,
     playSpeechSynthesis,
     playAudioFromUrl,
